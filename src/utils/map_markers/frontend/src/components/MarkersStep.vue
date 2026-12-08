@@ -5,7 +5,7 @@
         title="Place each marker from its measurements"
         :steps="[
           'Click the map near a marker. The two nearest walls become A and B.',
-          'Type its distance to each wall: straight out from the wall, at a right angle (the dashed lines). Type it as read (2\' 6&quot;, 0.76 m); the box beside it is its unit.',
+          'Type its distance to each wall: straight out from the wall, at a right angle (the dashed lines). Feet and inches go in their two boxes (2 and 6); the box at the end is the unit.',
           'Wrong wall? Click its letter, then the wall, corner or marker it was measured from. Add C to check.',
           'Enter adds the marker. Click a marker to change it.',
         ]"

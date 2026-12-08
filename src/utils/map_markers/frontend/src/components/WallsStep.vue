@@ -5,7 +5,7 @@
         title="Trace the walls you measured from"
         :steps="[
           'Click one end of a wall, then the other. Clicks snap to the map\'s corners and lines (blue ring).',
-          'Type the real length of the walls you know, as read off the tape: 42\' 7&quot;, 12.98 m, 1298 cm. They set the map scale; long walls give the best scale.',
+          'Type the real length of the walls you know: feet and inches in their two boxes (42 and 7), or 12.98 m, 1298 cm; the box at the end is the unit. They set the map scale; long walls give the best scale.',
           'Drag a wall\'s end to adjust it. Esc cancels a wall you started.',
         ]"
         why="Markers are measured from these walls, so trace every wall a marker was measured from. A wall without a known length still works to measure from; only the lengths you type set the scale."
