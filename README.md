@@ -2,6 +2,8 @@
 
 Python integration engine for processing session videos using metadata in a `.vmeta.xml` file. Person detection (RTMDet-m) + pose estimation (RTMPose-x, Halpe-26) run from the in-repo [`libs/giftpose/`](libs/giftpose/) library — pure PyTorch / numpy / opencv, no OpenMMLab dependencies at runtime.
 
+**Building on the EAE from GIFT?** [GIFT_API.md](GIFT_API.md) is the API reference: the XML-RPC calls GIFT can make, their parameters and replies.
+
 ## Contents
 
 - [Requirements](#requirements)
@@ -10,6 +12,7 @@ Python integration engine for processing session videos using metadata in a `.vm
   - [1. Map Markers](#1-map-markers)
   - [2. Config Builder tool](#2-config-builder-tool)
   - [3. Analysis Viewer](#3-analysis-viewer)
+- [GIFT API reference](GIFT_API.md): the calls GIFT makes, for GIFT developers
 - [Usage](#usage)
 - [Vmeta format](#vmetaxml-format)
 - [Config file](#config-file-spaceenvironment-metadata)
@@ -17,7 +20,6 @@ Python integration engine for processing session videos using metadata in a `.vm
 - [Running locally](#running-the-local-engine-without-gift)
 - [Live streams & instructor start/stop](#live-streams--instructor-startstop)
   - [Stream input details (MPEG-TS over UDP, GoPro, …)](STREAMING.md)
-  - [GIFT API (XML-RPC calls)](GIFT_API.md)
 - [POD establishment & orientation metrics](#pod-establishment--orientation-metrics)
 
 ## Requirements
@@ -440,7 +442,7 @@ the host itself.
 Devices must be on the **same Wi-Fi/subnet** with the host **firewall** allowing the
 port. If a device still can't connect, it's usually **client isolation** (common on
 guest/enterprise Wi-Fi — blocks device-to-device traffic; use a private network or
-hotspot). Test from another device with `http://<host-ip>:8000/health` → `{"ok": true}`.
+hotspot). Test from another device with `http://<host-ip>:8000/api/health` → `{"ok": true, ...}`.
 
 
 ## Usage
@@ -647,7 +649,7 @@ python run_engine.py [options]
 
 Once started, the engine listens for **XMLRPC** traffic on the specified port to begin processing.
 
-- GIFT starts a session with `mt_initialize`. For live streams the instructors' tablet buttons then reach the engine as `instructor_start` / `instructor_stop` calls while the session runs (each call is answered on its own thread). See [Live streams & instructor start/stop](#live-streams--instructor-startstop) and [GIFT_API.md](GIFT_API.md).
+- GIFT starts a session with `mt_initialize`. For live streams the instructors' tablet buttons then reach the engine as `instructor_start` / `instructor_stop` calls while the session runs (each call is answered on its own thread). See [Live streams & instructor start/stop](#live-streams--instructor-startstop), and [GIFT_API.md](GIFT_API.md) for every call, its parameters and replies.
 - One session at a time: a second `mt_initialize` while one is running returns `"busy"`.
 
 #### Arguments
