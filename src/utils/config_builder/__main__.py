@@ -1,13 +1,13 @@
 """Config Builder launcher.
 
 A single command - orchestrates Vite + the Tauri shell + a Python sidecar
-that reads the Mapper's files and writes the room config:
+that maps the room, saves its room folder and writes the room config:
 
     conda activate gift-meae
     python -m src.utils.config_builder
 
-Replaces the legacy PyQt5 config_builder_app.py. Same architecture as the
-Mapper and the Analysis Viewer (Tauri + Vue + FastAPI sidecar).
+Replaces the legacy PyQt5 config_builder_app.py and the former Mapper app.
+Same architecture as the Analysis Viewer (Tauri + Vue + FastAPI sidecar).
 """
 from __future__ import annotations
 
@@ -33,8 +33,8 @@ def main() -> None:
         prog="python -m src.utils.config_builder",
         description=(
             "Launch the Config Builder (Tauri + Vue + FastAPI sidecar). "
-            "Step-by-step tool that bundles the Mapper's room files and the "
-            "scoring settings into a room config.json."
+            "Step-by-step tool that maps a room (camera points, entry zones, "
+            "outline) and writes its room files and config.json."
         ),
     )
     parser.add_argument(

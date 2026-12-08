@@ -8,9 +8,8 @@ Python integration engine for processing session videos using metadata in a `.vm
 - [Installation](#installation)
 - [Desktop tools — the setup pipeline](#desktop-tools--the-setup-pipeline)
   - [1. Scaled Point Viewer](#1-scaled-point-viewer)
-  - [2. Mapper tool (being retired)](#2-mapper-tool-being-retired)
-  - [3. Config Builder tool](#3-config-builder-tool)
-  - [5. Analysis Viewer](#5-analysis-viewer)
+  - [2. Config Builder tool](#2-config-builder-tool)
+  - [4. Analysis Viewer](#4-analysis-viewer)
 - [Usage](#usage)
 - [Vmeta format](#vmetaxml-format)
 - [Config file](#config-file-spaceenvironment-metadata)
@@ -160,8 +159,8 @@ feeds the next:
 
 ### Node.js is auto-installed
 
-The four desktop apps (Scaled Point Viewer, Mapper, Config Builder, Analysis
-Viewer) are Tauri + Vue apps. **You don't need to install Node.js yourself** — on first
+The three desktop apps (Scaled Point Viewer, Config Builder, Analysis Viewer)
+are Tauri + Vue apps. **You don't need to install Node.js yourself** — on first
 launch each app reuses a system Node ≥ 20 if present, otherwise downloads a
 small portable Node into `~/.cache/gift-meae/node/` and installs the frontend
 packages once. The first launch can take a minute (download + build); later
@@ -233,13 +232,9 @@ and `<name>_scaler_project.json` (reload/edit later). It replaces the older PyQt
   meet at 90° — oblique corners work, as long as you give each wall's true length
   and the two perpendicular distances.
 
-## 2. Mapper tool (being retired)
+## 2. Config Builder tool
 
-The Config Builder now does everything the Mapper did (its **Room** and **Map** steps). The separate app still starts with `python -m src.utils.mapper_viewer` and will be removed once the merged Config Builder has been checked; use the Config Builder for new rooms.
-
-## 3. Config Builder tool
-
-Cross-platform desktop app (Tauri + Vue 3 + FastAPI sidecar) that maps a room and writes its config file. Seven steps, with help on each: Setup → Room → Map → Scoring → Speech → Processing → Save.
+Cross-platform desktop app (Tauri + Vue 3 + FastAPI sidecar) that maps a room and writes its config file. It replaces the former Mapper app. Seven steps, with help on each: Setup → Room → Map → Scoring → Speech → Processing → Save.
 
 ### What it’s for (in plain English)
 
@@ -293,7 +288,7 @@ A room's files sit in its room folder, named after the room. Several rooms can s
 | `<name>_room_boundary.txt` | The room outline on one line: `x1,y1, x2,y2, ...`. |
 | `<name>_mapper.json` | The list of these files, the map size, and the map and camera view the points were picked on (so the room reopens ready to edit). |
 
-Older folders with only the three `.txt` files (e.g. `project_mapping.txt`) still open; choose the clean map yourself.
+Older folders with only the three `.txt` files (e.g. `project_mapping.txt`, from the former Mapper app) still open; choose the clean map yourself.
 
 ### Required inputs (cannot save without these)
 
@@ -324,7 +319,7 @@ The room comes from the config's files: its map, points and stored outline. The 
 - Keep the config next to its `Misc-Data/` folder so the room paths stay relative and the whole Input Folder can be moved or copied.
 
 
-## 5. Analysis Viewer
+## 4. Analysis Viewer
 
 Cross-platform desktop viewer for `{basename}_Analysis.json` (Tauri shell + Vue 3 frontend + FastAPI Python sidecar). Replaces the legacy PyQt5 viewer.
 
@@ -528,7 +523,7 @@ Below is a minimal example:
 
 ### Config file (space/environment metadata)
 
-The config file referenced by the vmeta field `space_metadata_file` (for example `Iguana.json`) describes **one room**: its room files, the scoring settings, and a few processing choices. Make it with the [Config Builder](#3-config-builder-tool); you rarely need to edit it by hand.
+The config file referenced by the vmeta field `space_metadata_file` (for example `Iguana.json`) describes **one room**: its room files, the scoring settings, and a few processing choices. Make it with the [Config Builder](#2-config-builder-tool); you rarely need to edit it by hand.
 
 A complete config looks like this:
 

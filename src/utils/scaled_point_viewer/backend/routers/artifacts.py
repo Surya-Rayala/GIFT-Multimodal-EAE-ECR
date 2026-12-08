@@ -3,7 +3,7 @@
 A single ``POST /save`` writes three files to the user-chosen project folder:
 
   * ``<name>_scaled_points.txt``   — one ``x, y`` map-pixel coordinate per line.
-    Same format the engine / config builder + mapper viewer consume, so these
+    Same format the engine and the Config Builder consume, so these
     reference points can drive homography setup later.
   * ``<name>_scaled_points.png``   — the map image with the points drawn on it,
     as a visual reference (no walls).

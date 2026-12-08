@@ -1,6 +1,6 @@
-"""The Mapper's room folder: what it holds, and how to read and write it.
+"""A room folder: what it holds, and how to read and write it.
 
-The Mapper saves one room as files named after the room, in one folder:
+The Config Builder saves one room as files named after the room, in one folder:
 
     <name>_map.png             clean top-down map (no markers); every map point
                                below is in this image's pixels
@@ -12,9 +12,10 @@ The Mapper saves one room as files named after the room, in one folder:
     <name>_mapper.json         manifest: the files above, the map size, and the
                                images the points were picked on
 
-The Config Builder fills its Room step from such a folder, and the Mapper
-reopens it for editing. Folders saved before the manifest existed (only the
-three .txt files) still read; their map is then not known.
+The Config Builder fills its Room step from such a folder and reopens the
+room for editing. Folders saved before the manifest existed (only the three
+.txt files, written by the former Mapper app) still read; their map is then
+not known.
 """
 from __future__ import annotations
 

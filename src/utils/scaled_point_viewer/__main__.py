@@ -11,7 +11,7 @@ draw the walls and type each wall's real length; the tool derives one
 consistent map scale; then for each point you type how far it is (perpendicular
 distance) from its two nearest adjacent walls and it is dropped on the map in
 the right spot — robustly, even with corridors or short walls. The saved
-points feed the mapper viewer / homography setup later.
+points feed the Config Builder's camera-to-map setup later.
 
 Same architecture as the mapper / analysis viewers (Tauri + Vue + FastAPI
 sidecar). Node.js is auto-provisioned on first launch via ``node_runtime``.

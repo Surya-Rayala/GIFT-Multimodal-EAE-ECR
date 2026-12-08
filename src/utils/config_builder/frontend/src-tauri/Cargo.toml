@@ -1,7 +1,7 @@
 [package]
 name = "config-builder"
 version = "0.1.0"
-description = "Config Builder: bundles the Mapper outputs and scoring settings into a room config (GIFT Multimodal pipeline)"
+description = "Config Builder: maps a room and writes its room files and config (GIFT Multimodal pipeline)"
 edition = "2021"
 rust-version = "1.77"
 

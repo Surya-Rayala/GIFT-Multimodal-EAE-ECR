@@ -18,7 +18,7 @@ def create_app() -> FastAPI:
     app.add_middleware(
         CORSMiddleware,
         # Scaled point viewer's Vite dev server runs on 5175 (analysis viewer
-        # uses 5173, mapper viewer 5174). All must be allowed so the frontend
+        # uses 5173, config builder 5176). All must be allowed so the frontend
         # can talk to its sidecar both in dev mode (Vite) and in the bundled
         # Tauri webview.
         allow_origins=[

@@ -18,7 +18,7 @@ def create_app() -> FastAPI:
     app.add_middleware(
         CORSMiddleware,
         # Config Builder's Vite dev server runs on 5176 (analysis viewer 5173,
-        # mapper 5174, scaled point viewer 5175), plus the Tauri webview origins.
+        # scaled point viewer 5175), plus the Tauri webview origins.
         allow_origins=[
             "tauri://localhost",
             "https://tauri.localhost",

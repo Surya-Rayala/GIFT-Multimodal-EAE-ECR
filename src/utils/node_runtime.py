@@ -1,6 +1,6 @@
 """Shared portable-Node bootstrap for the Tauri + Vue desktop viewers.
 
-The three desktop tools — ``scaled_point_viewer``, ``mapper_viewer``, and
+The three desktop tools — ``scaled_point_viewer``, ``config_builder``, and
 ``analysis_viewer`` — are Tauri + Vue apps whose frontends need Node.js to
 build. Rather than making Node a manual prerequisite, this module gives every
 launcher a single ``prepare_runtime()`` call that:
