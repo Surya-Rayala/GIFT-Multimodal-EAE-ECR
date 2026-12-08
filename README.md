@@ -9,7 +9,7 @@ Python integration engine for processing session videos using metadata in a `.vm
 - [Desktop tools — the setup pipeline](#desktop-tools--the-setup-pipeline)
   - [1. Map Markers](#1-map-markers)
   - [2. Config Builder tool](#2-config-builder-tool)
-  - [4. Analysis Viewer](#4-analysis-viewer)
+  - [3. Analysis Viewer](#3-analysis-viewer)
 - [Usage](#usage)
 - [Vmeta format](#vmetaxml-format)
 - [Config file](#config-file-spaceenvironment-metadata)
@@ -340,7 +340,7 @@ The room comes from the config's files: its map, points and stored outline. The 
 - Keep the config next to its `Misc-Data/` folder so the room paths stay relative and the whole Input Folder can be moved or copied.
 
 
-## 4. Analysis Viewer
+## 3. Analysis Viewer
 
 Cross-platform desktop viewer for `{basename}_Analysis.json` (Tauri shell + Vue 3 frontend + FastAPI Python sidecar). Replaces the legacy PyQt5 viewer.
 
