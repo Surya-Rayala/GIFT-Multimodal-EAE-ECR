@@ -22,7 +22,7 @@ import {
   type Vec2,
   type Wall,
 } from '@/utils/geometry';
-import { fieldText, formatLength, fromUnit, parseLength, toUnit, type Parsed, type Unit } from '@/utils/units';
+import { fieldParts, formatLength, fromUnit, parseParts, toUnit, type Parsed, type Unit } from '@/utils/units';
 
 // Lengths are kept in metres; each one also keeps the unit it is shown in.
 
@@ -43,8 +43,10 @@ export interface MarkerEntry extends Marker {
 /** One measurement row of the marker being edited. */
 export interface Row {
   ref: Ref | null;
-  /** The distance as typed or shown (see utils/units.ts). */
+  /** The distance as typed or shown (see utils/units.ts); in ft-in, the feet. */
   text: string;
+  /** In ft-in, the inch box. */
+  inches: string;
   /** The unit a plain number is in, and the unit box shows. */
   unit: Unit;
   /** The exact distance while ``text`` is untouched (the text is rounded). */
@@ -136,7 +138,7 @@ export const useMarkersStore = defineStore('markers', () => {
 
   const rowParse = computed<Parsed[]>(() =>
     (draft.value?.rows ?? []).map((r) =>
-      r.exact != null ? { value: r.exact, unit: r.unit, error: '' } : parseLength(r.text, r.unit),
+      r.exact != null ? { value: r.exact, unit: r.unit, error: '' } : parseParts(r, r.unit),
     ),
   );
 
@@ -172,7 +174,7 @@ export const useMarkersStore = defineStore('markers', () => {
       const p = rowParse.value[i];
       const letter = String.fromCharCode(65 + i);
       if (p.error) return `Measurement ${letter}: ${p.error}`;
-      if (r.text.trim() && !r.ref) return `Measurement ${letter}: click what it was measured from.`;
+      if ((r.text.trim() || r.inches.trim()) && !r.ref) return `Measurement ${letter}: click what it was measured from.`;
     }
     if (!draftMeasurements.value.length) return 'Type the distances (or place it by hand).';
     const s = draftSolve.value;
@@ -290,7 +292,7 @@ export const useMarkersStore = defineStore('markers', () => {
 
   // --- the open marker -------------------------------------------------
   function newRow(refValue: Ref | null, side: 1 | -1): Row {
-    return { ref: refValue, text: '', unit: distanceUnit.value, exact: null, side };
+    return { ref: refValue, text: '', inches: '', unit: distanceUnit.value, exact: null, side };
   }
 
   function rowsFor(p: Vec2): Row[] {
@@ -310,7 +312,7 @@ export const useMarkersStore = defineStore('markers', () => {
     const m = markers.value.find((x) => x.id === id);
     if (!m) return;
     const rows: Row[] = m.measurements.map((x) => ({
-      ref: x.ref, text: fieldText(x.distance, x.unit), unit: x.unit, exact: x.distance, side: x.side,
+      ref: x.ref, ...fieldParts(x.distance, x.unit), unit: x.unit, exact: x.distance, side: x.side,
     }));
     if (!rows.length) rows.push(newRow(null, 1), newRow(null, 1));
     draft.value = { editingId: id, guess: positions.value.get(id) ?? m.guess, rows, picking: null };
@@ -327,14 +329,14 @@ export const useMarkersStore = defineStore('markers', () => {
   /** Change a row; new text drops the exact value it showed. */
   function patchRow(i: number, patch: Partial<Row>): void {
     if (!draft.value) return;
-    const reset = 'text' in patch && !('exact' in patch) ? { exact: null } : {};
+    const reset = ('text' in patch || 'inches' in patch) && !('exact' in patch) ? { exact: null } : {};
     patchDraft({ rows: draft.value.rows.map((r, k) => (k === i ? { ...r, ...reset, ...patch } : r)) });
   }
 
   /** Show a row's distance in another unit (the distance stays the same). */
   function setRowUnit(i: number, u: Unit): void {
     const v = rowParse.value[i]?.value;
-    patchRow(i, v != null ? { unit: u, text: fieldText(v, u), exact: v } : { unit: u });
+    patchRow(i, v != null ? { unit: u, ...fieldParts(v, u), exact: v } : { unit: u, inches: u === 'ft' ? draft.value?.rows[i]?.inches ?? '' : '' });
     distanceUnit.value = u;
   }
 
@@ -343,7 +345,7 @@ export const useMarkersStore = defineStore('markers', () => {
     const r = draft.value?.rows[i];
     const p = rowParse.value[i];
     if (!r || r.exact != null || p == null || p.value == null || p.error) return;
-    patchRow(i, { text: fieldText(p.value, p.unit), unit: p.unit, exact: p.value });
+    patchRow(i, { ...fieldParts(p.value, p.unit), unit: p.unit, exact: p.value });
     distanceUnit.value = p.unit;
   }
 
@@ -352,7 +354,7 @@ export const useMarkersStore = defineStore('markers', () => {
   function moveGuess(p: Vec2): void {
     const d = draft.value;
     if (!d) return;
-    const untouched = d.rows.every((r) => !r.text.trim());
+    const untouched = d.rows.every((r) => !r.text.trim() && !r.inches.trim());
     const rows = untouched && d.editingId == null
       ? rowsFor(p)
       : d.rows.map((r) => {
@@ -443,7 +445,7 @@ export const useMarkersStore = defineStore('markers', () => {
       patchDraft({
         rows: draft.value.rows.map((r, i) => {
           const v = rowParse.value[i]?.value;
-          return v != null ? { ...r, unit: u, text: fieldText(v, u), exact: v } : { ...r, unit: u };
+          return v != null ? { ...r, unit: u, ...fieldParts(v, u), exact: v } : { ...r, unit: u };
         }),
       });
     }

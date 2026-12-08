@@ -28,21 +28,18 @@
             >
               {{ d.picking === i ? 'click on the map...' : refLabel(r.ref) }}
             </button>
-            <input
-              :ref="(el) => (inputs[i] = el as HTMLInputElement | null)"
-              class="num"
-              :class="{ bad: !!store.rowParse[i]?.error }"
-              type="text"
-              inputmode="decimal"
-              spellcheck="false"
-              :value="r.text"
+            <LengthInput
+              :ref="(el) => setInput(i, el)"
+              class="dist"
+              :parts="{ text: r.text, inches: r.inches }"
+              :unit="r.unit"
+              :error="store.rowParse[i]?.error"
               :placeholder="r.ref?.kind === 'wall' ? 'out from wall' : 'straight line'"
-              :title="store.rowParse[i]?.error || `Type it as read: 2' 6&quot;, 0.76 m, 76 cm. A plain number is in ${UNIT_LABEL[r.unit]}.`"
-              @input="store.patchRow(i, { text: ($event.target as HTMLInputElement).value })"
-              @blur="store.tidyRow(i)"
-              @keydown.enter.prevent="onCommit"
+              @input="(p) => store.patchRow(i, p)"
+              @done="store.tidyRow(i)"
+              @enter="onCommit"
+              @unit="(u) => store.setRowUnit(i, u)"
             />
-            <UnitSelect :unit="r.unit" @change="(u) => store.setRowUnit(i, u)" />
             <button
               v-if="r.ref?.kind === 'wall'"
               class="icon plain"
@@ -121,7 +118,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
 
 import HelpCard from './HelpCard.vue';
 import MapCanvas, { type Shape } from './MapCanvas.vue';
-import UnitSelect from './UnitSelect.vue';
+import LengthInput from './LengthInput.vue';
 import './pane.css';
 import { imageUrl } from '@/api/client';
 import { useMarkersStore, type MarkerEntry } from '@/stores/markers';
@@ -135,13 +132,16 @@ import {
   type Vec2,
 } from '@/utils/geometry';
 import { MARKER, MARKER_OPEN, PROBLEM, measureColor, measureLetter } from '@/utils/palette';
-import { formatLength, formatNumber, metresPer, UNIT_LABEL, type Unit } from '@/utils/units';
+import { formatLength, formatNumber, metresPer, type Unit } from '@/utils/units';
 
 const WALL_FAINT = '#94a3b8';
 
 const store = useMarkersStore();
 const d = computed(() => store.draft);
-const inputs = ref<Array<HTMLInputElement | null>>([]);
+const inputs = ref<Array<{ focus: () => void } | null>>([]);
+function setInput(i: number, el: unknown): void {
+  inputs.value[i] = (el as { focus: () => void } | null) ?? null;
+}
 const pickMessage = ref('');
 const hoverAt = ref<{ p: Vec2; tol: number } | null>(null);
 
@@ -485,7 +485,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKey));
   gap: 5px;
 }
 .ref {
-  flex: 0 1 84px;
+  flex: 0 1 76px;
   min-width: 0;
   text-align: left;
   background: var(--color-bg-deep);
@@ -502,20 +502,10 @@ onUnmounted(() => window.removeEventListener('keydown', onKey));
 .ref:hover { border-color: var(--color-accent); }
 .ref.empty { color: var(--color-muted); font-style: italic; }
 .ref.picking { border-color: var(--color-warning); color: var(--color-warning); font-style: italic; }
-.num {
+.dist {
   flex: 1 1 0;
-  width: 0;
   min-width: 0;
-  background: var(--color-bg-deep);
-  color: var(--color-text);
-  border: 1px solid var(--color-border);
-  border-radius: 4px;
-  padding: 4px 7px;
-  font-size: 0.9em;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
-.num:focus { outline: none; box-shadow: var(--focus-ring); }
-.num.bad { border-color: var(--color-danger-text); }
 .rnote {
   margin: 0 0 0 30px;
   font-size: 0.8em;

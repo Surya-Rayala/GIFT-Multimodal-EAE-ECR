@@ -65,9 +65,10 @@
           </div>
           <p class="help">
             New lengths start in this unit. Each length has its own unit box, so walls and markers measured in
-            different units mix freely; new ones start in the unit used last. Type lengths as read off the tape:
-            12' 6", 12' 6 1/2", 150" (shown as 12' 6"), 12.5 ft, 3.2 m, 320 cm, 3200 mm. A plain number is in the
-            field's unit.
+            different units mix freely; new ones start in the unit used last. ft-in has a feet box and an inch
+            box: inches past 12 carry into feet (30 in the inch box is 2' 6") and decimal feet become inches
+            (12.5 in the feet box is 12' 6"). Text with units works in any box: 12' 6", 150", 3.2 m, 320 cm,
+            3200 mm.
           </p>
           <button v-if="mixed" class="show-all" type="button" @click="store.showAllIn(store.unit)">
             Show every length in {{ UNIT_LABEL[store.unit] }}

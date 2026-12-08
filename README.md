@@ -221,15 +221,23 @@ python -m src.utils.map_markers --project-dir input
 
 Each length has its own unit box (**ft-in**, **m**, **cm**, **mm**), so walls and markers measured in different units mix freely.
 
-- Type a length as read off the tape or laser. Units in the text win; a plain number is in the box's unit.
+- **ft-in** has a feet box and an inch box (`12 ' 6 1/2 "`). Fill either or both; they add up and settle into feet and inches, to 1/16":
+
+  | Feet box | Inch box | Shows as |
+  |---|---|---|
+  | `12` | `6 1/2` | `12 ' 6 1/2 "` |
+  | `12.5` | | `12 ' 6 "` (decimal feet become inches) |
+  | | `30` | `2 ' 6 "` (inches past 12 carry into feet) |
+  | `2` | `18` | `3 ' 6 "` |
+
+- Text with units works in any box and wins over the box's unit:
 
   | Typed | Shows as |
   |---|---|
-  | `12' 6"`, `12'6"`, `12' 6`, `12 ft 6 in`, `12.5 ft`, `150"` | `12' 6"` (ft-in) |
-  | `12'-6 1/2"`, `6 1/2"`, `1/4"`, `4 yd` | feet and inches, to 1/16" |
-  | `3.2 m`, `320 cm`, `3200 mm`, `1 m 20 cm` | in the unit typed first |
+  | `12' 6"`, `12'6"`, `12 ft 6 in`, `12.5 ft`, `150"`, `4 yd` | feet and inches |
+  | `3.2 m`, `320 cm`, `3200 mm`, `1 m 20 cm` | that length switches to the unit typed first |
 
-- Feet, inches and yards all become **feet and inches**: inches past 12 carry into feet, and decimal feet become inches.
+- One length is either feet-inches or metric, not both (`3 m` in the feet box and `4` in the inch box is an error).
 - New lengths start in the unit used last (walls and markers separately).
 - Switching a unit box only changes how that length is shown; the length and the markers stay put. **Show every length in ...** (Setup) switches them all at once.
 

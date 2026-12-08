@@ -2,7 +2,7 @@
  * lists) and the map. Every rule is under .pane so nothing leaks. */
 .pane {
   display: grid;
-  grid-template-columns: 372px 1fr;
+  grid-template-columns: 400px 1fr;
   gap: 16px;
   padding: 14px 16px;
   height: 100%;
