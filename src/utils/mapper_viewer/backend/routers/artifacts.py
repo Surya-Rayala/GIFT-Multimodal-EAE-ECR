@@ -1,8 +1,8 @@
 """Artifact saving endpoint.
 
-Writes the four mapper output files to the user-chosen project directory.
+Writes the three mapper output files to the user-chosen project directory.
 The mapper UI POSTs the current state for the artifact it wants to save;
-the backend formats the lines and writes them to disk. The four kinds match
+the backend formats the lines and writes them to disk. The three kinds match
 exactly what the engine reads from per-room configs (see ``input/*.json``).
 """
 from __future__ import annotations
@@ -16,12 +16,11 @@ from pydantic import BaseModel, Field
 router = APIRouter()
 
 
-ArtifactKind = Literal["mapping", "entry_polygons", "pod_points", "room_boundary"]
+ArtifactKind = Literal["mapping", "entry_polygons", "room_boundary"]
 
 _FILENAME_BY_KIND = {
     "mapping": "{name}_mapping.txt",
     "entry_polygons": "{name}_entry_polygons.txt",
-    "pod_points": "{name}_POD_points.txt",
     "room_boundary": "{name}_room_boundary.txt",
 }
 
@@ -39,7 +38,6 @@ class SaveRequest(BaseModel):
     kind: ArtifactKind
     mapping: List[MappingPair] | None = None
     polygons: List[List[Tuple[int, int]]] | None = None
-    points: List[Tuple[int, int]] | None = None
 
 
 def _validate_output_dir(p: str) -> str:
@@ -83,11 +81,6 @@ def save_artifact(req: SaveRequest) -> dict:
         ]
         if not lines:
             raise HTTPException(status_code=400, detail="all polygons have <3 points")
-
-    elif req.kind == "pod_points":
-        if not req.points:
-            raise HTTPException(status_code=400, detail="points is empty")
-        lines = [f"{x}, {y}" for (x, y) in req.points]
 
     elif req.kind == "room_boundary":
         if not req.polygons or not req.polygons[0]:

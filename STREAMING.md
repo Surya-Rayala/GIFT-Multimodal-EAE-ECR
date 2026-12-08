@@ -146,8 +146,8 @@ says how much of the drill window rests on repeated rather than received video.
 ## Config keys (room JSON, all optional)
 
 These are top-level keys of the room config JSON that the vmeta's `space_metadata_file`
-points to (the Config Builder's *Advanced → Live stream* rows). Missing keys use the
-defaults.
+points to (the Config Builder's *Processing* step, *Live streams* section). Missing keys
+use the defaults.
 
 | Key | Default | Meaning |
 |---|---|---|

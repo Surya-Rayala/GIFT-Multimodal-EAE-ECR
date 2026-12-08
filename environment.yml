@@ -50,9 +50,6 @@ dependencies:
   # double-register AVF* ObjC classes against conda's ffmpeg.
   - conda-forge::av
 
-  # ----- GUI (Config Builder + Mapper tools) --------------------------------
-  - pyqt=5
-
   # ----- Analysis viewer (Tauri shell) --------------------------------------
   # Tauri 2 requires rustc >= 1.77. Installing the Rust toolchain into the
   # conda env (rather than via system-wide rustup) keeps everything contained:

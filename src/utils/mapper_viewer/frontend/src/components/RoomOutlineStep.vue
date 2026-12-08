@@ -8,7 +8,7 @@
         'Drag a vertex to fine-tune. Undo removes the last point.',
         'Press Clear if you want to redraw from scratch.',
       ]"
-      why="The room outline anchors several metrics: 'stay along wall' measures distance from this boundary, and 'floor coverage' uses it to compute the room's interior area."
+      why="The room outline anchors several metrics: 'move along wall' measures distance from these walls, and 'POD sector coverage' measures how much of the room's area the team's sectors of fire cover."
     />
 
     <div class="row">

@@ -161,7 +161,6 @@ export type EntranceVectorsSummary = {
   alternation_count: number | null;
   transition_count: number | null;
   window_sec: number | null;
-  centroid_xy: [number, number] | null;
 };
 
 export type EntranceHesitationSummary = {
@@ -356,7 +355,10 @@ export type DrillWindow = {
   decision_reason: string;
   matched_segment: string | null;
   candidates: unknown[];
-  required_words: string[];
+  /** The calls listened for (older sessions: absent). */
+  end_calls?: string[];
+  /** The word that completed the call heard, and which call it was. */
+  end_anchor?: { word: string | null; start_sec: number; end_sec: number; call?: string } | null;
   /** 'instructor' after a drill-end adjustment (absent on engine output). */
   source?: string;
   /** What the end rests on: 'speech' (the call), 'instructor_stop' (the

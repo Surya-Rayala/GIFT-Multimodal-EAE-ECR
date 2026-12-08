@@ -39,9 +39,12 @@ grows a buffer, and re-transcribes it each step.
   per pass as short ones.
 
 **Drill-end rule** (`DrillEndDetector` in `src/utils/drill_window.py`):
-- The call is the **first** transcript segment in which every required word
-  (`drill_window_required_words`, default `room,clear`; "room's" counts as "room") is
-  spoken after the drill start.
+- The call is the **first** transcript segment in which every word of one of the
+  `drill_end_calls` (default `["room clear"]`) is spoken after the drill start, in
+  any order ("first room is clear" counts; "room's" counts as "room").
+- Teams word the call differently, so the config can list several calls
+  (`["room clear", "all clear"]`). Any of them counts and the earliest one heard
+  ends the drill. The call that was heard is stored as `end_anchor.call`.
 - Two consecutive passes must hear the call at the same time (±0.5 s), so a one-off
   mis-hearing of "clear" cannot end the drill early.
 - The drill ends at the **word that completes the call**, plus the grace tail. Word
@@ -97,7 +100,7 @@ audio through — the pipeline never breaks.
 | `asr_stream_chunk_sec` | 8.0 | Forward chunk size per pass |
 | `asr_stream_confirm_sec` | 3.0 | Shorter chunk to confirm a tentative end |
 | `asr_stream_max_buffer_sec` | 60.0 | Most audio re-transcribed per pass (older finished speech is kept as final) |
-| `drill_window_required_words` | `room,clear` | Phrase that marks the drill end |
+| `drill_end_calls` | `["room clear"]` | The calls that end the drill; any listed call counts, the earliest heard wins. Older configs' `drill_window_required_words` (`"room,clear"`) still reads as one call |
 | `drill_window_min_align_score` | 0.4 | Lenient word-confidence gate |
 | `drill_window_grace_tail_sec` | 0.5 | Padding after the word that completes the call |
 | `enable_denoise` | false | FB Denoiser pre-pass |

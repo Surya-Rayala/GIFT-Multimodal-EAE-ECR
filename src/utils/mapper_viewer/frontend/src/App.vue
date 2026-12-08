@@ -41,7 +41,6 @@
       <SetupStep        v-if="ui.currentStep === 'setup'" />
       <AlignStep        v-else-if="ui.currentStep === 'align'" />
       <EntryZonesStep   v-else-if="ui.currentStep === 'entries'" />
-      <PodTargetsStep   v-else-if="ui.currentStep === 'pods'" />
       <RoomOutlineStep  v-else-if="ui.currentStep === 'boundary'" />
     </main>
 
@@ -99,7 +98,6 @@ import StepBar from './components/StepBar.vue';
 import SetupStep from './components/SetupStep.vue';
 import AlignStep from './components/AlignStep.vue';
 import EntryZonesStep from './components/EntryZonesStep.vue';
-import PodTargetsStep from './components/PodTargetsStep.vue';
 import RoomOutlineStep from './components/RoomOutlineStep.vue';
 
 import { saveArtifact } from '@/api/client';
@@ -131,7 +129,7 @@ const nextBlockedReason = computed(() => {
     if (!project.outputDir) return 'Pick a save folder first.';
     if (!project.projectName.trim()) return 'Project name cannot be empty.';
   }
-  // Steps 2-5 don't block Next — saving is optional per step until Finish.
+  // Steps 2-4 don't block Next — saving is optional per step until Finish.
   return '';
 });
 
@@ -146,9 +144,6 @@ const saveBlockedReason = computed(() => {
       return '';
     case 'entries':
       if (!mapper.entryPolygons.length) return 'Confirm at least one polygon.';
-      return '';
-    case 'pods':
-      if (!mapper.podPoints.length) return 'Drop at least one POD.';
       return '';
     case 'boundary':
       if (!mapper.boundaryConfirmed) return 'Confirm the boundary before saving.';
@@ -167,9 +162,6 @@ const contextualFooterText = computed(() => {
     case 'entries': return mapper.entryPolygons.length
       ? `${mapper.entryPolygons.length} polygon${mapper.entryPolygons.length === 1 ? '' : 's'} ready. Save to write the file.`
       : 'Click on the map to drop vertices, then Confirm.';
-    case 'pods': return mapper.podPoints.length
-      ? `${mapper.podPoints.length} POD${mapper.podPoints.length === 1 ? '' : 's'}. Save to write the file.`
-      : 'Click on the map to drop each POD pin.';
     case 'boundary': return mapper.boundaryConfirmed
       ? 'Boundary confirmed. Save to write the file.'
       : 'Click vertices, then Confirm. Need at least 4 points.';
@@ -191,11 +183,10 @@ function onNext(): void {
 function onFinish(): void {
   // Warn about any data-producing step that was never saved. The room
   // boundary is implicit (Finish is gated on ui.saved.boundary), so the
-  // remaining ones to check are align / entries / pods.
+  // remaining ones to check are align / entries.
   const unsavedLabels: string[] = [];
   if (!ui.saved.align) unsavedLabels.push('Align Camera to Map');
   if (!ui.saved.entries) unsavedLabels.push('Mark Entry Zones');
-  if (!ui.saved.pods) unsavedLabels.push('Mark POD Targets');
 
   if (unsavedLabels.length) {
     const ok = window.confirm(
@@ -239,7 +230,6 @@ const savedRows = computed(() => {
   return [
     { label: 'Camera ↔ Map mapping', saved: ui.saved.align,    filename: `${name}_mapping.txt` },
     { label: 'Entry zones',           saved: ui.saved.entries,  filename: `${name}_entry_polygons.txt` },
-    { label: 'POD targets',           saved: ui.saved.pods,     filename: `${name}_POD_points.txt` },
     { label: 'Room boundary',         saved: ui.saved.boundary, filename: `${name}_room_boundary.txt` },
   ];
 });
@@ -268,14 +258,6 @@ async function onSave(): Promise<void> {
           project_name: project.projectName,
           kind: 'entry_polygons',
           polygons: mapper.entryPolygons,
-        });
-        break;
-      case 'pods':
-        res = await saveArtifact({
-          output_dir: project.outputDir,
-          project_name: project.projectName,
-          kind: 'pod_points',
-          points: mapper.podPoints,
         });
         break;
       case 'boundary':

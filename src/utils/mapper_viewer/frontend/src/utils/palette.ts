@@ -1,5 +1,5 @@
-// Distinct, well-saturated colors used to differentiate the mapping pairs,
-// entry polygons, and POD points. Each item picks `colors[i % len]`.
+// Distinct, well-saturated colors used to differentiate the mapping pairs
+// and entry polygons. Each item picks `colors[i % len]`.
 export const trackPalette: ReadonlyArray<string> = [
   '#ef4444', // red
   '#22c55e', // green
@@ -14,9 +14,6 @@ export const trackPalette: ReadonlyArray<string> = [
   '#f43f5e', // rose
   '#8b5cf6', // violet
 ];
-
-/** Solid pin color for POD targets — same for every pin, distinct enough on a map. */
-export const POD_COLOR = '#0ea5e9';
 
 /** Polygon stroke color for the active draft (unconfirmed). */
 export const DRAFT_COLOR = '#ef4444';

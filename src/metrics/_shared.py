@@ -12,16 +12,14 @@ import os
 from dataclasses import dataclass
 from typing import Any, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
-import cv2
 import numpy as np
 
 
 def pick_latest(folder: str, pattern: Union[str, Iterable[str]]) -> Optional[str]:
     """Return the most-recently-modified file in ``folder`` matching ``pattern``.
 
-    ``pattern`` accepts either a single glob string (the common case) or an
-    iterable of glob strings (the ``teammate_coverage`` fallback form). Returns
-    ``None`` when nothing matches.
+    ``pattern`` accepts either a single glob string or an iterable of glob
+    strings. Returns ``None`` when nothing matches.
     """
     if isinstance(pattern, str):
         matches = glob.glob(os.path.join(folder, pattern))
@@ -155,20 +153,6 @@ def gaze_cone_triangle(origin, direction, half_angle_deg, length: float = 10000.
     return np.stack([o, o + left_vec, o + right_vec], axis=0)
 
 
-def triangle_box_intersect(triangle, box) -> bool:
-    """Return True when a 2D triangle overlaps an axis-aligned box.
-
-    ``box`` is ``(x1, y1, x2, y2)``. Uses OpenCV's ``intersectConvexConvex``.
-    """
-    tri = np.asarray(triangle, dtype=np.float32).reshape(-1, 1, 2)
-    x1, y1, x2, y2 = map(float, box)
-    rect = np.array(
-        [[x1, y1], [x2, y1], [x2, y2], [x1, y2]], dtype=np.float32
-    ).reshape(-1, 1, 2)
-    inter_area, _ = cv2.intersectConvexConvex(tri, rect)
-    return inter_area > 0.0
-
-
 def in_drill_window(frame_idx: int, ctx) -> bool:
     """Return True when ``frame_idx`` (1-indexed) falls in the drill window.
 
@@ -207,8 +191,7 @@ def select_entry_tracks(
     Filters in-room IDs, keeps the top ``num_tracks`` trajectories by valid
     sample count (ties broken by first-valid frame, then track id), and
     returns them re-sorted by entry order. Used by every team-entry metric
-    and the POD-by-entry assigner so the same N trajectories drive every
-    score.
+    so the same N trajectories drive every score.
 
     Returns ``[(track_id, traj), ...]``. Pass ``num_tracks=0`` (or any
     non-positive) to skip the top-N truncation.
@@ -243,12 +226,8 @@ def select_entry_tracks(
 
 
 def team_size(config) -> int:
-    """Resolve the expected number of friendly entrants for entry-team metrics.
-
-    Reads ``config["team_size"]`` when present; otherwise falls back to the
-    number of POD points (preserves behavior for older saved configs that
-    pre-date the dedicated ``team_size`` key).
-    """
+    """Number of friendly entrants the entry-team metrics evaluate:
+    ``config["team_size"]`` (default 4, see ``ENGINE_DEFAULTS``)."""
     if isinstance(config, dict) and config.get("team_size") is not None:
         try:
             n = int(config["team_size"])
@@ -256,16 +235,11 @@ def team_size(config) -> int:
                 return n
         except (TypeError, ValueError):
             pass
-    pods = config.get("POD", []) if isinstance(config, dict) else []
-    try:
-        return int(len(pods))
-    except TypeError:
-        return 0
+    return 4
 
 
 # ---------------------------------------------------------------------------
-# Entry-direction primitives shared by entrance_vectors, analysis, and the
-# POD-by-entry assignment helper. The contract here is the single source of
+# Entry-direction primitives shared by entrance_vectors and analysis. The contract here is the single source of
 # truth for "what counts as the entry direction" across the codebase.
 # ---------------------------------------------------------------------------
 

@@ -2,8 +2,7 @@
 
 Both metrics are thin readers over the engine-side POD computation
 (``src.orientation.compute_pod_data``), whose result the engine attaches to
-``MetricContext.pod_orientation`` — mirroring how the pod / threat-clearance /
-room-coverage compute families feed their metrics.
+``MetricContext.pod_orientation``.
 
 - ``POD_SECTOR_COVERAGE`` — fraction of the room area inside the union of the
   team's muzzle-direction sectors at the POD-establishment frame.

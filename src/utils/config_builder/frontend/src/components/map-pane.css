@@ -1,0 +1,114 @@
+/* Shared layout of the Map step's three panes: a side column (help, status,
+ * lists, actions) and the canvas area. Imported once by MapStep.vue;
+ * every rule is under .map-pane so nothing leaks into other steps. */
+.map-pane {
+  display: grid;
+  grid-template-columns: 300px 1fr;
+  gap: 16px;
+  padding: 14px 16px;
+  height: 100%;
+  min-height: 0;
+}
+.map-pane .side {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow: auto;
+  min-height: 0;
+  padding-right: 4px;
+}
+.map-pane .main {
+  display: flex;
+  min-height: 0;
+  min-width: 0;
+}
+.map-pane .main > * { flex: 1; }
+.map-pane .card {
+  background: var(--color-bg-elev);
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.map-pane .card h3 {
+  margin: 0;
+  font-size: 0.85em;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--color-muted);
+}
+.map-pane .status-line {
+  font-size: 0.9em;
+  padding: 8px 12px;
+  background: var(--color-bg-elev);
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  border-left: 3px solid var(--color-accent);
+}
+.map-pane .status-line.awaiting { border-left-color: var(--color-warning); }
+.map-pane .notice {
+  padding: 10px 12px;
+  font-size: 0.86em;
+  background: var(--color-warning-bg);
+  border: 1px solid var(--color-warning);
+  border-radius: 4px;
+  color: var(--color-warning);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.map-pane .notice p { margin: 0; }
+.map-pane .notice button { align-self: flex-start; }
+.map-pane .actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.map-pane .secondary {
+  background: var(--color-bg-deep);
+  color: var(--color-text);
+  border: 1px solid var(--color-border);
+  padding: 5px 12px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 0.86em;
+  font-weight: 600;
+}
+.map-pane .secondary:hover:not(:disabled) { background: var(--color-border); }
+.map-pane .secondary:disabled { opacity: 0.5; cursor: not-allowed; }
+.map-pane .primary {
+  background: var(--color-accent);
+  color: var(--color-bg);
+  border: none;
+  padding: 5px 12px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 0.86em;
+  font-weight: 600;
+}
+.map-pane .primary:hover:not(:disabled) { background: var(--color-accent-soft); color: var(--color-text); }
+.map-pane .primary:disabled { opacity: 0.5; cursor: not-allowed; }
+.map-pane .icon {
+  background: transparent;
+  color: var(--color-muted);
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  width: 24px;
+  height: 22px;
+  line-height: 1;
+  cursor: pointer;
+}
+.map-pane .icon:hover { color: var(--color-danger-text); border-color: var(--color-danger-text); }
+.map-pane .dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1px solid #fff;
+  flex-shrink: 0;
+}
+.map-pane .muted { color: var(--color-muted); }
+.map-pane .small { font-size: 0.85em; }

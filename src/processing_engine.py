@@ -36,29 +36,20 @@ _track_logger.remove()
 _track_logger.add(sys.stderr, level="ERROR")
 from src.helper_functions import (
     annotate_camera_videos_combined,
-    annotate_map_pod_video,
-    annotate_map_pod_with_paths_video,
     annotate_map_video,
     annotate_map_with_gaze,
     camera_tracking_overlay_spec,
-    clearance_overlay_spec,
     compute_gaze_vector,
-    compute_room_coverage,
-    compute_threat_clearance,
     gaze_triangle_overlay_spec,
     initialize_keypoint_indices,
-    run_pod_analysis,
     save_gaze_cache,
     save_metrics_cache,
     save_position_cache,
-    save_room_coverage_cache,
-    save_threat_clearance_cache,
-    tracking_with_clearance_overlay_spec,
 )
 
 from .metrics import *
 from .metrics._shared import (
-    after_drill_end_path, load_door_axes, tracker_output_until, tracks_until,
+    after_drill_end_path, tracker_output_until, tracks_until,
 )
 from .metrics.context import MetricContext
 from .metrics.metric import AbstractMetric
@@ -122,13 +113,11 @@ def _file_frames(vs: "cv2.VideoCapture", frame_total: int):
 _RUN_ARTIFACT_SUFFIXES = (
     "_Analysis.json", "_DrillWindow.json", "_Transcription.json", "_denoised.wav",
     "_prepass_audio.wav", "_Metrics.csv", "_RunMetadata.json", "_TrackerOutput.json",
-    "_PositionCache.txt", "_GazeCache.txt", "_OrientationCache.txt", "_PodCache.txt",
+    "_PositionCache.txt", "_GazeCache.txt", "_OrientationCache.txt",
     "_TrackerOutput_AfterDrillEnd.json", "_PositionCache_AfterDrillEnd.txt",
-    "_PodOrientation.json", "_RoomCoverageCache.txt", "_ThreatClearanceCache.txt",
-    "_POD_Sectors.png", "_POD_CameraFrame.png",
+    "_PodOrientation.json", "_POD_Sectors.png", "_POD_CameraFrame.png",
     "_Tracking_Overlays.mp4", "_Tracking_Map.mp4", "_Tracking_Map_Orientation.mp4",
-    "_Tracking_WithClearance.mp4", "_Tracking_PodAreas.mp4", "_Tracking_PodAreasWithTrails.mp4",
-    "_Clearance_Callouts.mp4", "_Gaze_Triangles.mp4", "_Gaze_Map.mp4", "_Gaze_MapCleared.mp4",
+    "_Gaze_Triangles.mp4", "_Gaze_Map.mp4", "_Gaze_MapCleared.mp4",
     "_Pose3D_Skeletons.mp4",
 )
 
@@ -240,95 +229,28 @@ def _extras_key(kps: np.ndarray) -> tuple:
 VIS_VMETA_SUFFIX: Dict[str, str] = {
     "annotate_camera_video": "_Tracking_Overlays",
     "annotate_camera_with_gaze_triangle": "_Gaze_Triangles",
-    "annotate_clearance_video": "_Clearance_Callouts",
-    "annotate_camera_tracking_with_clearance": "_Tracking_WithClearance",
     "annotate_map_video": "_Tracking_Map",
-    "annotate_map_pod_video": "_Tracking_PodAreas",
-    "annotate_map_pod_with_paths_video": "_Tracking_PodAreasWithTrails",
     "annotate_map_with_gaze": "_Gaze_MapCleared",
 }
 
 DEFAULT_ENABLED_VISUALIZATIONS: List[str] = [
-    # Visualizations produced on every run, regardless of which metrics are
-    # active. Each one declares its compute dependencies in
-    # ``VIS_COMPUTE_DEPS`` below — enabling a viz here automatically pulls
-    # in the helpers it needs. Plain camera/map tracking is dependency-free;
-    # the gaze pair only needs the per-frame gaze vectors that the pose
-    # loop already produces, so it's free to keep on.
+    # Visualizations produced on every run. They only need the tracking and
+    # the per-frame gaze vectors the pose loop already produces.
     "annotate_camera_video",
     "annotate_map_video",
     "annotate_camera_with_gaze_triangle",
     "annotate_map_with_gaze",
 ]
 
-# Master toggle for which metrics run during ``ProcessingEngine.__assess()``.
-# Disabled entries keep their class definitions intact (still imported via
-# ``from .metrics import *``) so re-enabling is a one-line flip here. The
-# downstream heavy-compute helpers (POD analysis, threat clearance, room
-# coverage) are gated below against METRIC_COMPUTE_DEPS so flipping a metric
-# back on automatically restores its inputs.
-ENABLED_METRICS: Dict[str, bool] = {
-    "EntranceVectors_Metric": True,
-    "EntranceHesitation_Metric": True,
-    "TotalEntryTime_Metric": True,
-    "MoveAlongWall_Metric": True,
-    "PodSectorCoverage_Metric": True,
-    "PodMutualFacing_Metric": True,
-    "IdentifyAndCapturePods_Metric": False,
-    "CapturePodTime_Metric": False,
-    "ThreatClearance_Metric": False,
-    "TeammateCoverage_Metric": False,
-    "ThreatCoverage_Metric": False,
-    "RoomCoverage_Metric": False,
-    "TotalRoomCoverageTime_Metric": False,
-}
-
-# Compute families — each name is a feature flag that, when True, makes the
-# corresponding helper run inside ``__assess``. The dependency maps below
-# resolve to a set of these names per active metric / visualization.
-#
-#   "pod"              → run_pod_analysis (assignment, dynamic_work_areas,
-#                        pod_capture_data; populates context.pod_capture)
-#   "threat_clearance" → compute_threat_clearance (clearance_map; populates
-#                        context.threat_clearance)
-#   "room_coverage"    → compute_room_coverage (coverage_data; populates
-#                        context.room_coverage)
-#
-# Future compute families: declare the constant here, give it a gating
-# branch in ``__assess``, and add it to whichever metrics / visualizations
-# need it.
-METRIC_COMPUTE_DEPS: Dict[str, frozenset] = {
-    "EntranceVectors_Metric": frozenset(),
-    "EntranceHesitation_Metric": frozenset(),
-    "TotalEntryTime_Metric": frozenset(),
-    # The POD-orientation family runs unconditionally when its metrics are
-    # enabled (pure numpy over tracker output — no heavy video/gaze pass).
-    "PodSectorCoverage_Metric": frozenset(),
-    "PodMutualFacing_Metric": frozenset(),
-    # MoveAlongWall reads pod_capture for per-track end-frames but treats it
-    # as optional (empty dict → full scoring window). Per product spec wall
-    # adherence is scored from frame 1 → drill_end_frame, so we deliberately
-    # don't pull POD in for it.
-    "MoveAlongWall_Metric": frozenset(),
-    "IdentifyAndCapturePods_Metric": frozenset({"pod"}),
-    "CapturePodTime_Metric": frozenset({"pod"}),
-    "ThreatClearance_Metric": frozenset({"threat_clearance"}),
-    "TeammateCoverage_Metric": frozenset({"room_coverage"}),
-    "ThreatCoverage_Metric": frozenset({"room_coverage"}),
-    "RoomCoverage_Metric": frozenset({"room_coverage"}),
-    "TotalRoomCoverageTime_Metric": frozenset({"room_coverage"}),
-}
-
-VIS_COMPUTE_DEPS: Dict[str, frozenset] = {
-    "annotate_camera_video": frozenset(),
-    "annotate_camera_with_gaze_triangle": frozenset(),
-    "annotate_map_video": frozenset(),
-    "annotate_map_with_gaze": frozenset(),
-    "annotate_clearance_video": frozenset({"threat_clearance"}),
-    "annotate_camera_tracking_with_clearance": frozenset({"threat_clearance"}),
-    "annotate_map_pod_video": frozenset({"pod"}),
-    "annotate_map_pod_with_paths_video": frozenset({"pod"}),
-}
+# The metrics every run computes, in report order.
+METRICS: Tuple[type, ...] = (
+    EntranceVectors_Metric,
+    EntranceHesitation_Metric,
+    TotalEntryTime_Metric,
+    MoveAlongWall_Metric,
+    PodSectorCoverage_Metric,
+    PodMutualFacing_Metric,
+)
 
 
 # Human-readable labels for the comparison payload. Keyed by upper-snake metric
@@ -337,15 +259,7 @@ _COMPARE_METRIC_LABELS: Dict[str, str] = {
     "ENTRANCE_HESITATION": "Entrance Hesitation",
     "ENTRANCE_VECTORS": "Entrance Vectors",
     "STAY_ALONG_WALL": "Stay Along Wall",
-    "IDENTIFY_AND_HOLD_DESIGNATED_AREA": "Hold Designated Area",
     "TOTAL_TIME_OF_ENTRY": "Total Time of Entry",
-    "IDENTIFY_AND_CAPTURE_POD": "Identify & Capture PODs",
-    "POD_CAPTURE_TIME": "POD Capture Time",
-    "THREAT_CLEARANCE": "Threat Clearance",
-    "TEAMMATE_COVERAGE": "Teammate Coverage",
-    "THREAT_COVERAGE": "Threat Coverage",
-    "FLOOR_COVERAGE": "Floor Coverage",
-    "TOTAL_FLOOR_COVERAGE_TIME": "Total Floor Coverage Time",
 }
 
 
@@ -366,32 +280,6 @@ _COMPARE_CAPTIONS: Dict[str, Tuple[str, ...]] = {
     "STAY_ALONG_WALL": (
         "Your team's paths from door to first position. Lines staying close to the walls (the shaded safe band) are preferred.",
         "The reference team's paths along the wall.",
-    ),
-    "IDENTIFY_AND_CAPTURE_POD": (
-        "Which Points-Of-Domination (PODs) your team identified and reached.",
-        "The reference team's POD coverage.",
-    ),
-    "IDENTIFY_AND_HOLD_DESIGNATED_AREA": (
-        "Designated areas your team held over the drill.",
-        "The reference team's designated-area coverage.",
-    ),
-    "POD_CAPTURE_TIME": (
-        "Time-to-capture for each POD. Shorter bars are better.",
-    ),
-    "THREAT_CLEARANCE": (
-        "Where and when threats were cleared during the drill.",
-    ),
-    "THREAT_COVERAGE": (
-        "Visual coverage of threats over time.",
-    ),
-    "TEAMMATE_COVERAGE": (
-        "How well teammates covered each other's sectors.",
-    ),
-    "FLOOR_COVERAGE": (
-        "Heatmap of where the room was visually swept. Brighter areas were attended to more.",
-    ),
-    "TOTAL_FLOOR_COVERAGE_TIME": (
-        "How long the floor was under visual coverage. Longer / fuller is better.",
     ),
 }
 
@@ -1105,53 +993,10 @@ class ProcessingEngine:
         enabled = [name for name in enabled if name in VIS_VMETA_SUFFIX]
         self.enabled_visualizations = enabled
 
-        visual_angle_deg = float(config.get("visual_angle_degrees", 20.0))
-        half_visual_angle_deg = visual_angle_deg / 2.0
+        # Gaze cone of the gaze overlay videos (full angle).
+        half_visual_angle_deg = float(config.get("visual_angle_degrees", 20.0)) / 2.0
 
-        min_threat_interaction_time_sec = float(config.get("min_threat_interaction_time_sec", 1.0))
-        threat_interaction_frames = int(min_threat_interaction_time_sec * config.get("frame_rate", 30.0))
-
-        # (name, class) pairs filtered by ``ENABLED_METRICS`` — disabled
-        # entries are skipped here so their ``process(ctx)`` never runs and
-        # no metric_flags / scores are emitted for them. Class imports stay
-        # intact so flipping the toggle re-enables a metric without code
-        # changes anywhere else.
-        _candidate_metrics: List[Tuple[str, type]] = [
-            ("EntranceVectors_Metric", EntranceVectors_Metric),
-            ("EntranceHesitation_Metric", EntranceHesitation_Metric),
-            ("TotalEntryTime_Metric", TotalEntryTime_Metric),
-            ("MoveAlongWall_Metric", MoveAlongWall_Metric),
-            ("PodSectorCoverage_Metric", PodSectorCoverage_Metric),
-            ("PodMutualFacing_Metric", PodMutualFacing_Metric),
-            ("IdentifyAndCapturePods_Metric", IdentifyAndCapturePods_Metric),
-            ("CapturePodTime_Metric", CapturePodTime_Metric),
-            ("ThreatClearance_Metric", ThreatClearance_Metric),
-            ("TeammateCoverage_Metric", TeammateCoverage_Metric),
-            ("ThreatCoverage_Metric", ThreatCoverage_Metric),
-            ("RoomCoverage_Metric", RoomCoverage_Metric),
-            ("TotalRoomCoverageTime_Metric", TotalRoomCoverageTime_Metric),
-        ]
-        metrics: List[AbstractMetric] = [
-            cls(config)
-            for name, cls in _candidate_metrics
-            if ENABLED_METRICS.get(name, False)
-        ]
-
-        # Resolve which compute families need to run by taking the union of
-        # the deps declared by each enabled metric and each enabled
-        # visualization. New metrics / visualizations only need to update
-        # the *_COMPUTE_DEPS maps above; the gating branches below stay
-        # untouched.
-        required_compute: set = set()
-        for name, enabled in ENABLED_METRICS.items():
-            if enabled:
-                required_compute |= METRIC_COMPUTE_DEPS.get(name, frozenset())
-        for viz_name in self.enabled_visualizations:
-            required_compute |= VIS_COMPUTE_DEPS.get(viz_name, frozenset())
-
-        needs_pod_processing = "pod" in required_compute
-        needs_threat_clearance = "threat_clearance" in required_compute
-        needs_room_coverage = "room_coverage" in required_compute
+        metrics: List[AbstractMetric] = [cls(config) for cls in METRICS]
 
         # Live stream (``__load_stream``): frames come from the CFR-normalized
         # stream source and there is no known frame count. File: unchanged.
@@ -1723,8 +1568,10 @@ class ProcessingEngine:
             if not end_announced and confirmed_w is not None:
                 end_announced = True
                 _word = (confirmed_w.end_anchor or {}).get("word")
+                _call = (confirmed_w.end_anchor or {}).get("call")
                 _say(f"  drill end at {int(confirmed_w.end_frame) / fps_cfg:.2f} s "
                      f"(frame {int(confirmed_w.end_frame)})"
+                     + (f', call "{_call}"' if _call else "")
                      + (f', on "{_word}"' if _word else "")
                      + (" - processing continues" if is_stream else ""))
             if stream_settings is not None:
@@ -1818,9 +1665,9 @@ class ProcessingEngine:
         # When enabled, derive ``drill_start_frame`` from the tracker output
         # and (synchronously) transcribe only the post-entry audio slice. If
         # no entry was detected, transcription is skipped entirely. The
-        # detected window is later threaded into MetricContext, the coverage/
-        # POD/clearance helpers, and the annotation calls so all downstream
-        # work operates on just the actual drill segment.
+        # detected window is later threaded into MetricContext, the POD
+        # orientation and the annotation calls so all downstream work operates
+        # on just the actual drill segment.
         fps = float(config.get("frame_rate", 30.0) or 30.0)
 
         if run_locator and end_locator_thread is not None:
@@ -1879,7 +1726,7 @@ class ProcessingEngine:
                 drill_window.decision_reason += (
                     "; clamped_to_stream_end" if is_stream else "; clamped_to_last_frame")
 
-        # What the drill end rests on. With no "room clear" heard, a stream's
+        # What the drill end rests on. With no drill-end call heard, a stream's
         # end is the reference instructor's stop press (by default the one who
         # started the session): still marked uncertain, and movable in the
         # viewer like any end.
@@ -1909,7 +1756,7 @@ class ProcessingEngine:
                 drill_window.end_source = "instructor_stop"
                 drill_window.decision_reason += f"; ended_at_stop_of_{ref}"
 
-        # Where each "room clear" call heard would end the drill: the viewer
+        # Where each drill-end call heard would end the drill: the viewer
         # offers the other calls as alternative ends.
         grace = float(config.get("drill_window_grace_tail_sec", GRACE_TAIL_SEC))
         for cand in drill_window.candidates or []:
@@ -1967,17 +1814,12 @@ class ProcessingEngine:
 
         # ------------------------------------------------------------------
         # POD-orientation family: per-frame body/muzzle bearings for every
-        # track, POD-establishment detection, and the two POD metrics. Runs
-        # whenever either pod_orientation metric is enabled. Pure numpy over
-        # the already-collected tracker output (no extra video pass).
+        # track, POD-establishment detection, and the two POD metrics. Pure
+        # numpy over the already-collected tracker output (no extra video pass).
         # ------------------------------------------------------------------
         pod_orientation_data = None
         orientation_by_frame: Dict[Tuple[int, int], Tuple[float, float]] = {}
-        needs_pod_orientation = any(
-            ENABLED_METRICS.get(name, False)
-            for name in ("PodSectorCoverage_Metric", "PodMutualFacing_Metric")
-        )
-        if needs_pod_orientation and self.mapper is not None and self.boundary is not None:
+        if self.mapper is not None and self.boundary is not None:
             try:
                 pod_orientation_data = compute_pod_data(
                     tracker_output,
@@ -2064,7 +1906,7 @@ class ProcessingEngine:
         # frame, past the drill end, so the viewer can show (and the
         # instructor can move the end into) what happened afterwards. They
         # draw the tracking of every processed frame; layers derived from the
-        # metrics (clearance, orientation arrows) stop at the drill end.
+        # metrics (orientation arrows) stop at the drill end.
         video_end_frame = processed_frames
         video_end_sec = video_end_frame / fps if fps > 0 else None
 
@@ -2072,9 +1914,7 @@ class ProcessingEngine:
         _say("  writing videos...")
         # Camera-view overlays — all enabled overlays are drawn in ONE decode
         # pass over the source video (decode dominates annotation cost).
-        # ``keypoint_details``/``bbox_details`` and the threat-clearance map
-        # are computed up front: clearance overlays need the map at draw
-        # time, and the metric context reuses all three later.
+        # ``keypoint_details``/``bbox_details`` feed the metric context below.
         # ------------------------------------------------------------------
         bbox_details = {}
         keypoint_details = {}
@@ -2084,21 +1924,6 @@ class ProcessingEngine:
                 tid = obj["id"]
                 bbox_details[(frame_idx, tid)] = tuple(obj["bbox"])
                 keypoint_details[(frame_idx, tid)] = (obj["keypoints"], obj["keypoint_scores"])
-
-        clearance_map = None
-        if needs_threat_clearance:
-            clearance_map = compute_threat_clearance(
-                tracker_output,
-                keypoint_details,
-                gaze_info,
-                inroom_ids=inroom_ids,
-                visual_angle_deg=visual_angle_deg,
-                intersection_frames=threat_interaction_frames,
-                wrist_frames=max(1, int(threat_interaction_frames * 0.1)),
-                gaze_frames=max(1, int(threat_interaction_frames * 0.5)),
-                start_frame=drill_start_frame,
-                end_frame=drill_end_frame,
-            )
 
         camera_overlay_specs = []
         camera_overlay_keys = []
@@ -2125,29 +1950,6 @@ class ProcessingEngine:
                 )
             )
             camera_overlay_keys.append("annotate_camera_with_gaze_triangle")
-        if clearance_map is not None and "annotate_clearance_video" in self.enabled_visualizations:
-            camera_overlay_specs.append(
-                clearance_overlay_spec(
-                    clearance_map,
-                    self.output_directory,
-                    self.video_basename,
-                    inroom_ids,
-                )
-            )
-            camera_overlay_keys.append("annotate_clearance_video")
-        if clearance_map is not None and "annotate_camera_tracking_with_clearance" in self.enabled_visualizations:
-            camera_overlay_specs.append(
-                tracking_with_clearance_overlay_spec(
-                    clearance_map,
-                    self.output_directory,
-                    self.video_basename,
-                    inroom_ids,
-                    gaze_conf_threshold=self.pose_conf_threshold,
-                    show_clearing_id=True,
-                )
-            )
-            camera_overlay_keys.append("annotate_camera_tracking_with_clearance")
-
         if camera_overlay_specs and not (config.get("video_path") and os.path.isfile(config["video_path"])):
             logging.error("No readable source video for camera overlays (%s); skipped.",
                           config.get("video_path"))
@@ -2178,7 +1980,6 @@ class ProcessingEngine:
                 orientation_by_frame=orientation_by_frame or None,
             )
 
-        coverage_data = None
         if self.boundary is not None:
             if "annotate_map_with_gaze" in self.enabled_visualizations:
                 annotate_map_with_gaze(
@@ -2198,21 +1999,6 @@ class ProcessingEngine:
                     start_frame=drill_start_frame,
                     end_frame=video_end_frame,
                 )
-
-            if needs_room_coverage:
-                coverage_data = compute_room_coverage(
-                    map_image=config["Map Image"],
-                    pixel_mapper=self.mapper,
-                    gaze_info=gaze_info,
-                    room_boundary_coords=list(self.boundary.exterior.coords),
-                    frame_rate=config["frame_rate"],
-                    total_frames=scored_frames,
-                    inroom_ids=inroom_ids,
-                    half_angle_deg=half_visual_angle_deg,
-                    start_frame=drill_start_frame,
-                    end_frame=drill_end_frame,
-                )
-                save_room_coverage_cache(coverage_data, self.output_directory, self.video_basename)
 
         # 3D skeleton plot video (pose3d backend only; inspection artifact,
         # color-coded by track id). No-ops when the run carries no z data.
@@ -2297,77 +2083,6 @@ class ProcessingEngine:
         except Exception:
             logging.warning("Failed to write run-metadata sidecar.", exc_info=True)
 
-        assignment = {}
-        dynamic_work_areas = {}
-        pod_capture_data: Dict[int, Dict[str, Optional[float]]] = {}
-        if needs_pod_processing:
-            pods_cfg = config.get("POD", [])
-            pod_groups = config.get("pod_groups", None)
-            working_radius = config.get("pod_working_radius", 40.0)
-            capture_threshold = config.get("pod_capture_threshold_sec", 0.1)
-
-            # Build door axes (per-door (p̂_A, p̂_B, n_in, type)) so POD-by-entry
-            # assignment uses the same direction frame as the entrance-vectors metric.
-            door_axes = []
-            if self.boundary is not None and getattr(self, "entry_polys", None):
-                try:
-                    boundary_pts = list(self.boundary.exterior.coords)
-                    door_polys = [list(p.exterior.coords) for p in self.entry_polys]
-                    door_axes = load_door_axes(boundary_pts, door_polys)
-                except Exception:
-                    door_axes = []
-
-            assignment, dynamic_work_areas, pod_capture_data = run_pod_analysis(
-                tracks_by_id=tracks_by_id,
-                tracker_output=tracker_output,
-                pods_cfg=pods_cfg,
-                pod_groups=pod_groups,
-                pixel_mapper=self.mapper,
-                boundary=self.boundary,
-                inroom_ids=inroom_ids,
-                working_radius=working_radius,
-                frame_rate=config["frame_rate"],
-                capture_threshold_sec=capture_threshold,
-                save_cache=True,
-                output_directory=self.output_directory,
-                video_basename=self.video_basename,
-                start_frame=drill_start_frame,
-                end_frame=drill_end_frame,
-                door_axes=door_axes,
-            )
-
-            if "annotate_map_pod_video" in self.enabled_visualizations:
-                annotate_map_pod_video(
-                    config["Map Image"],
-                    all_map_points=video_map_points,
-                    assignment=assignment,
-                    dynamic_work_areas=dynamic_work_areas,
-                    pod_capture_data=pod_capture_data,
-                    frame_rate=config["frame_rate"],
-                    output_directory=self.output_directory,
-                    video_basename=self.video_basename,
-                    total_frames=processed_frames,
-                    inroom_ids=inroom_ids,
-                    start_frame=drill_start_frame,
-                    end_frame=video_end_frame,
-                )
-
-            if "annotate_map_pod_with_paths_video" in self.enabled_visualizations:
-                annotate_map_pod_with_paths_video(
-                    config["Map Image"],
-                    all_map_points=video_map_points,
-                    assignment=assignment,
-                    dynamic_work_areas=dynamic_work_areas,
-                    pod_capture_data=pod_capture_data,
-                    frame_rate=config["frame_rate"],
-                    output_directory=self.output_directory,
-                    video_basename=self.video_basename,
-                    total_frames=processed_frames,
-                    inroom_ids=inroom_ids,
-                    start_frame=drill_start_frame,
-                    end_frame=video_end_frame,
-                )
-
         context = MetricContext(
             tracker_output=tracker_output,
             all_frames=all_frames,
@@ -2379,20 +2094,12 @@ class ProcessingEngine:
             map_points=all_map_points,
             entry_ids=entry_ids,
             inroom_ids=inroom_ids,
-            room_coverage=coverage_data,
-            pod_capture=pod_capture_data,
             drill_start_frame=drill_start_frame,
             drill_end_frame=drill_end_frame,
             drill_window_meta=drill_window.to_dict(),
             pixel_mapper=self.mapper,
             pod_orientation=pod_orientation_data,
         )
-
-        # Clearance map + overlays were produced in the combined camera pass
-        # above; here we only persist the cache and expose it to metrics.
-        if clearance_map is not None:
-            save_threat_clearance_cache(clearance_map, self.output_directory, self.video_basename)
-            context.threat_clearance = clearance_map
 
         _say("  computing metrics...")
         metric_scores = []
@@ -2541,7 +2248,6 @@ class ProcessingEngine:
                 total_frames=processed_frames,
                 duration_sec=(processed_frames / config["frame_rate"]) if config.get("frame_rate") else None,
                 start_time=config.get("start_time"),
-                map_img=config.get("Map Image"),
                 output_directory=self.output_directory,
                 tracker_output_json_path=tracker_json_path,
                 position_cache_path=position_cache_path,
@@ -2703,15 +2409,7 @@ class ProcessingEngine:
             "ENTRANCE_HESITATION": EntranceHesitation_Metric,
             "ENTRANCE_VECTORS": EntranceVectors_Metric,
             "STAY_ALONG_WALL": MoveAlongWall_Metric,
-            "IDENTIFY_AND_HOLD_DESIGNATED_AREA": POD_Metric,
             "TOTAL_TIME_OF_ENTRY": TotalEntryTime_Metric,
-            "IDENTIFY_AND_CAPTURE_POD": IdentifyAndCapturePods_Metric,
-            "POD_CAPTURE_TIME": CapturePodTime_Metric,
-            "THREAT_CLEARANCE": ThreatClearance_Metric,
-            "TEAMMATE_COVERAGE": TeammateCoverage_Metric,
-            "THREAT_COVERAGE": ThreatCoverage_Metric,
-            "FLOOR_COVERAGE": RoomCoverage_Metric,
-            "TOTAL_FLOOR_COVERAGE_TIME": TotalRoomCoverageTime_Metric,
         }
         metric_cls = metric_map.get(metric_name)
         if metric_cls is None:

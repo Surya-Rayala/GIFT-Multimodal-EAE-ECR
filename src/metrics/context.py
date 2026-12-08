@@ -17,22 +17,6 @@ class MetricContext:
     entry_ids: List[int] = field(default_factory=list)
     inroom_ids: List[int] = field(default_factory=list)
 
-    # room_coverage: a dict containing coverage info:
-    #   "coverage_per_frame"    -> List[Tuple[int, float]] (frame index, fraction covered)
-    #   "time_to_full"          -> float (seconds from first non-inroom frame to full coverage) or None
-    #   "final_fraction"        -> float (coverage fraction at last frame)
-    #   "first_non_enemy_frame" -> int (legacy cache key; first frame index with non-inroom gaze) or None
-    room_coverage: Optional[Dict[str, Any]] = None
-
-    # Mapping: inroom_id -> (first_clear_frame, last_clear_frame, clearing_friend_id)
-    threat_clearance: Dict[int, Tuple[Optional[int], Optional[int], Optional[int]]] = field(default_factory=dict)
-
-    # Mapping of POD index to capture info:
-    #   "assigned_id"      -> int or None
-    #   "capture_time_sec" -> float or None
-    #   "capture_frame"    -> int or None
-    pod_capture: Dict[int, Dict[str, Optional[float]]] = field(default_factory=dict)
-
     # Drill window. Both ``drill_start_frame`` and ``drill_end_frame`` are
     # absolute, 1-indexed against the source video. ``drill_end_frame`` is
     # inclusive. Defaults keep behavior backward-compatible (no trim).

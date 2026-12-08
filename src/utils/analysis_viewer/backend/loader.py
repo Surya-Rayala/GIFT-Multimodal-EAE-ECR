@@ -131,9 +131,10 @@ def _attach_drill_info_flags(data: Dict[str, Any]) -> None:
     if end is not None and "drill_end_info" not in existing:
         source = dw.get("end_source")
         ref = dw.get("reference_instructor")
+        call = (dw.get("end_anchor") or {}).get("call") or "room clear"
         if source == "instructor_stop":
             suffix, message = (f" (at {ref}'s stop)",
-                               f"No 'room clear' call was heard; the drill ends at the stop "
+                               f"No drill-end call was heard; the drill ends at the stop "
                                f"press of {ref} (the reference instructor). Adjust it if needed.")
         elif dw.get("source") == "instructor":
             suffix, message = (" (instructor-adjusted)",
@@ -141,10 +142,10 @@ def _attach_drill_info_flags(data: Dict[str, Any]) -> None:
                                "recomputed.")
         elif dw.get("end_uncertain"):
             suffix, message = (" (uncertain)",
-                               "No 'room clear' call was heard; the drill ends at the last "
+                               "No drill-end call was heard; the drill ends at the last "
                                "processed frame. Adjust it if needed.")
         else:
-            suffix, message = ("", "Drill end located from the 'room clear' callout in the audio.")
+            suffix, message = ("", f"Drill end located from the '{call}' call in the audio.")
         flags.insert(1 if start is not None else 0, {
             "flag_id": "drill_end_info",
             "metric_id": None,
@@ -156,7 +157,7 @@ def _attach_drill_info_flags(data: Dict[str, Any]) -> None:
             "title": f"Drill end · frame {end}{suffix}",
             "message": message,
         })
-    # Every other "room clear" call heard is an alternative end.
+    # Every other drill-end call heard is an alternative end.
     at = 2 if start is not None else 1
     for i, cand in enumerate(dw.get("candidates") or []):
         frame = cand.get("end_frame") if isinstance(cand, dict) else None
@@ -171,7 +172,7 @@ def _attach_drill_info_flags(data: Dict[str, Any]) -> None:
             "severity": "info",
             "frame": int(frame),
             "time_sec": int(frame) / fps,
-            "title": f"Other 'room clear' call · frame {frame}",
+            "title": f"Other '{cand.get('call') or 'room clear'}' call · frame {frame}",
             "message": f'"{(cand.get("text") or "").strip()}" - use it as the drill end if it '
                        "is the right one.",
         })

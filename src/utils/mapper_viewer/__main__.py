@@ -34,9 +34,9 @@ def main() -> None:
         prog="python -m src.utils.mapper_viewer",
         description=(
             "Launch the mapper viewer (Tauri + Vue + FastAPI sidecar). "
-            "Wizard-style tool for authoring the four per-room artifacts: "
-            "homography mapping, entry-zone polygons, POD points, and the "
-            "room-boundary polygon."
+            "Wizard-style tool for authoring the three per-room artifacts: "
+            "homography mapping, entry-zone polygons, and the room-boundary "
+            "polygon."
         ),
     )
     parser.add_argument(

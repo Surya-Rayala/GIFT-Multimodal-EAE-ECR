@@ -71,7 +71,7 @@
 <script setup lang="ts">
 // Live-stream sessions: every instructor's start/stop presses, which of them
 // are shown on the timeline, and the reference instructor (whose stop press
-// ends a drill in which no "room clear" call was heard).
+// ends a drill in which no drill-end call was heard).
 import { computed } from 'vue';
 import { useSessionStore } from '@/stores/session';
 import { usePlaybackStore } from '@/stores/playback';
@@ -134,8 +134,8 @@ const refHint = computed(() => {
   const fromSpeech =
     dw?.end_source === 'speech' || (dw?.end_source == null && !dw?.end_uncertain);
   return fromSpeech
-    ? "The drill end comes from the 'room clear' call; the reference instructor's stop is used only when no call is heard."
-    : "No 'room clear' call was heard: the drill ends at the reference instructor's stop.";
+    ? "The drill end comes from the drill-end call heard; the reference instructor's stop is used only when no call is heard."
+    : "No drill-end call was heard: the drill ends at the reference instructor's stop.";
 });
 
 const EFFECT: Record<string, string> = {

@@ -7,9 +7,12 @@ on only the actual drill segment rather than the full source video.
 * Drill start  : the first tracker frame where any track has
                  ``is_entry=True`` or ``birth_location == "entry"``.
 * Drill end    : the clearance call: a transcript segment in which every
-                 word listed in ``drill_window_required_words`` (default
-                 ``"room,clear"``) is spoken after the drill start, in any
-                 order, with filler between them. The window ends at the
+                 word of one of the ``drill_end_calls`` (default
+                 ``["room clear"]``) is spoken after the drill start, in any
+                 order, with filler between them. Teams word the call
+                 differently ("room clear", "all clear", ...): any listed
+                 call counts, and the earliest one heard wins. The window
+                 ends at the
                  word that completes the call (plus a grace tail), taken
                  from the ASR's word timestamps — not at the segment's end.
                  Segment boundaries follow the ASR's punctuation, which
@@ -26,8 +29,8 @@ Design choices:
 * No new ML model. The ASR already ships segment/word-level timestamps
   (and, when available, a per-word ``score``); that's all we need.
 * No diarization. We can't know which speaker is the leader, so it
-  wouldn't actually disambiguate. The word-presence rule (every required
-  word in one segment) keeps short teammate exclamations out.
+  wouldn't actually disambiguate. The word-presence rule (every word of
+  a call in one segment) keeps short teammate exclamations out.
 * If no entry is detected we never even check the audio — without the
   entrance gate there's nothing to clear.
 * All frame indices are absolute (1-indexed) and tied to the original
@@ -47,7 +50,7 @@ logger = logging.getLogger(__name__)
 
 
 GRACE_TAIL_SEC = 0.5            # extra time kept after the clearance call
-DEFAULT_REQUIRED_WORDS = "room,clear"
+DEFAULT_END_CALLS = ("room clear",)
 DEFAULT_MIN_ALIGN_SCORE = 0.4   # lenient — mostly trust the word-presence rule
 # Streaming confirmation: the same call in two consecutive passes may move by
 # an ASR step or two as the right-context grows.
@@ -66,11 +69,13 @@ class DrillWindow:
     decision_reason: str
     matched_segment: Optional[Dict[str, Any]] = None
     candidates: List[Dict[str, Any]] = field(default_factory=list)
-    required_words: List[str] = field(default_factory=list)
+    # The calls listened for, each as its words joined by spaces.
+    end_calls: List[str] = field(default_factory=list)
     start_time_sec: Optional[float] = None
     end_time_sec: Optional[float] = None
     # The word that completed the clearance call: {"word", "start_sec",
-    # "end_sec"}; ``word`` is None when the segment had no word timing.
+    # "end_sec", "call"}; ``word`` is None when the segment had no word
+    # timing, ``call`` is the call that was heard.
     end_anchor: Optional[Dict[str, Any]] = None
     # What the end rests on: "speech" (the call), "instructor_stop" (no call:
     # the reference instructor's stop press) or "last_frame".
@@ -81,10 +86,7 @@ class DrillWindow:
         return asdict(self)
 
 
-def _parse_required_words(raw: Optional[str]) -> List[str]:
-    if not raw or not isinstance(raw, str):
-        raw = DEFAULT_REQUIRED_WORDS
-    return [w.strip().lower() for w in raw.split(",") if w.strip()]
+Call = Tuple[str, ...]   # the words of one drill-end call
 
 
 def _tokenize(text: str) -> List[str]:
@@ -94,24 +96,58 @@ def _tokenize(text: str) -> List[str]:
     return cleaned.split()
 
 
+def parse_end_calls(raw: Any) -> List[Call]:
+    """Drill-end calls from a config value, each as its unique words in order.
+
+    ``raw`` is a list of calls (``["room clear", "all clear"]``; a call may
+    also be a list of words) or one call as a string (``"room clear"``, or the
+    older comma form ``"room,clear"``). Words are lower-cased and stripped of
+    punctuation; empty and repeated calls are dropped.
+    """
+    items = [raw] if isinstance(raw, str) else (list(raw) if isinstance(raw, (list, tuple)) else [])
+    calls: List[Call] = []
+    for item in items:
+        if isinstance(item, (list, tuple)):
+            item = " ".join(str(w) for w in item)
+        words = tuple(dict.fromkeys(_tokenize(str(item))))
+        if words and set(words) not in [set(c) for c in calls]:
+            calls.append(words)
+    return calls
+
+
+def end_calls(config: Optional[Dict[str, Any]]) -> List[Call]:
+    """The config's drill-end calls (``drill_end_calls``; older configs: the
+    single call in ``drill_window_required_words``), or the default."""
+    config = config or {}
+    raw = config.get("drill_end_calls")
+    if raw is None:
+        raw = config.get("drill_window_required_words")
+    return parse_end_calls(raw) or [tuple(c.split()) for c in DEFAULT_END_CALLS]
+
+
+def _call_names(calls: List[Call]) -> List[str]:
+    return [" ".join(c) for c in calls]
+
+
 def _match_tokens(text: str) -> Set[str]:
-    """Tokens for required-word matching: a possessive/contracted form also
+    """Tokens for call-word matching: a possessive/contracted form also
     counts as its base word ("room's clear" → room)."""
     toks = _tokenize(text)
     return set(toks) | {t[:-2] for t in toks if t.endswith("'s") and len(t) > 2}
 
 
 def _clearance_call(
-    seg: Dict[str, Any], drill_start_sec: float, required_set: Set[str]
+    seg: Dict[str, Any], drill_start_sec: float, calls: List[Call]
 ) -> Optional[Dict[str, Any]]:
-    """Where in ``seg`` the clearance call is completed, or None.
+    """Where in ``seg`` a drill-end call is completed, or None.
 
     Walks the segment's words spoken at/after the drill start and returns the
-    word at which every required word has been heard. The window is anchored
-    on that word's timestamps: the ASR's word times are stable, while its
-    segment boundaries follow its punctuation and can swallow seconds of
-    unrelated speech. Without usable word timing the whole segment stands in
-    for the call (the segment must then start at/after the drill start).
+    first word at which every word of some call has been heard (on a tie, the
+    call listed first). The window is anchored on that word's timestamps: the
+    ASR's word times are stable, while its segment boundaries follow its
+    punctuation and can swallow seconds of unrelated speech. Without usable
+    word timing the whole segment stands in for the call (the segment must
+    then start at/after the drill start).
     """
     words = [w for w in seg.get("words") or []
              if isinstance(w.get("start"), (int, float)) and isinstance(w.get("end"), (int, float))]
@@ -119,16 +155,20 @@ def _clearance_call(
     for w in words:
         if float(w["start"]) < drill_start_sec:
             continue
-        seen |= _match_tokens(w.get("word", "")) & required_set
-        if required_set <= seen:
-            return {"word": w.get("word"), "start_sec": float(w["start"]), "end_sec": float(w["end"])}
+        seen |= _match_tokens(w.get("word", ""))
+        for call in calls:
+            if seen.issuperset(call):
+                return {"word": w.get("word"), "start_sec": float(w["start"]),
+                        "end_sec": float(w["end"]), "call": " ".join(call)}
     seg_start, seg_end = seg.get("start"), seg.get("end")
     if not isinstance(seg_start, (int, float)) or seg_start < drill_start_sec:
         return None
-    if not required_set <= _match_tokens(seg.get("text", "")):
+    heard = _match_tokens(seg.get("text", ""))
+    call = next((c for c in calls if heard.issuperset(c)), None)
+    if call is None:
         return None
     end = float(seg_end) if isinstance(seg_end, (int, float)) else float(seg_start)
-    return {"word": None, "start_sec": float(seg_start), "end_sec": end}
+    return {"word": None, "start_sec": float(seg_start), "end_sec": end, "call": " ".join(call)}
 
 
 def _mean_align_score(words: Optional[List[Dict[str, Any]]]) -> Optional[float]:
@@ -166,7 +206,7 @@ def _load_transcription(path: str) -> Optional[Dict[str, Any]]:
         return None
 
 
-def _candidate_summary(cand: Tuple[Dict[str, Any], Dict[str, Any]], required: List[str]) -> Dict[str, Any]:
+def _candidate_summary(cand: Tuple[Dict[str, Any], Dict[str, Any]]) -> Dict[str, Any]:
     seg, call = cand
     return {
         "id": seg.get("id"),
@@ -174,7 +214,8 @@ def _candidate_summary(cand: Tuple[Dict[str, Any], Dict[str, Any]], required: Li
         "end_sec": seg.get("end"),
         "text": seg.get("text"),
         "mean_align_score": _mean_align_score(seg.get("words")),
-        "matched_words": [w for w in required if w in _match_tokens(seg.get("text", ""))],
+        "call": call["call"],
+        "matched_words": call["call"].split(),
         "call_end_sec": call["end_sec"],
     }
 
@@ -182,17 +223,18 @@ def _candidate_summary(cand: Tuple[Dict[str, Any], Dict[str, Any]], required: Li
 # ---------------------------------------------------------------------------
 # Shared scan/select core — used by both the batch ``compute_drill_window``
 # and the streaming ``DrillEndDetector`` so there is exactly one rule
-# implementation. A "candidate" is a segment in which every required word is
-# spoken at/after the drill start, paired with where that call completes.
+# implementation. A "candidate" is a segment in which every word of a
+# drill-end call is spoken at/after the drill start, paired with where that
+# call completes.
 # ---------------------------------------------------------------------------
 def _qualifying_candidates(
     segments: List[Dict[str, Any]],
     drill_start_sec: float,
-    required_set: Set[str],
+    calls: List[Call],
 ) -> List[Tuple[Dict[str, Any], Dict[str, Any]]]:
     out: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
     for seg in segments:
-        call = _clearance_call(seg, drill_start_sec, required_set)
+        call = _clearance_call(seg, drill_start_sec, calls)
         if call is not None:
             out.append((seg, call))
     out.sort(key=lambda c: c[1]["end_sec"])
@@ -206,9 +248,8 @@ def clearance_calls(
 ) -> List[Dict[str, Any]]:
     """Every clearance call in ``segments`` after the drill start, in time
     order (summaries as stored in ``DrillWindow.candidates``)."""
-    required = _parse_required_words((config or {}).get("drill_window_required_words"))
-    return [_candidate_summary(c, required)
-            for c in _qualifying_candidates(segments, drill_start_sec, set(required))]
+    return [_candidate_summary(c)
+            for c in _qualifying_candidates(segments, drill_start_sec, end_calls(config))]
 
 
 def call_end_frame(call_end_sec: float, *, fps: float, grace_tail: float,
@@ -246,7 +287,7 @@ def _window_from_candidate(
     grace_tail: float,
     total_frames: int,
     candidate_summaries: List[Dict[str, Any]],
-    required: List[str],
+    calls: List[Call],
 ) -> DrillWindow:
     seg, call = chosen
     end_frame = call_end_frame(call["end_sec"], fps=fps, grace_tail=grace_tail,
@@ -264,7 +305,7 @@ def _window_from_candidate(
             "mean_align_score": _mean_align_score(seg.get("words")),
         },
         candidates=candidate_summaries,
-        required_words=required,
+        end_calls=_call_names(calls),
         start_time_sec=drill_start_sec,
         end_time_sec=end_frame / fps if fps > 0 else None,
         end_anchor=dict(call),
@@ -289,7 +330,7 @@ def compute_drill_window(
     fps = float(frame_rate or config.get("frame_rate") or 30.0)
     total_frames = max(1, int(total_frames))
 
-    required = _parse_required_words(config.get("drill_window_required_words"))
+    calls = end_calls(config)
     min_score = float(config.get("drill_window_min_align_score", DEFAULT_MIN_ALIGN_SCORE))
     grace_tail = float(config.get("drill_window_grace_tail_sec", GRACE_TAIL_SEC))
 
@@ -300,7 +341,7 @@ def compute_drill_window(
             end_frame=total_frames,
             end_uncertain=True,
             decision_reason="no_entry_detected",
-            required_words=required,
+            end_calls=_call_names(calls),
             start_time_sec=0.0,
             end_time_sec=total_frames / fps if fps > 0 else None,
         )
@@ -321,14 +362,14 @@ def compute_drill_window(
             end_frame=total_frames,
             end_uncertain=True,
             decision_reason="no_transcription_available",
-            required_words=required,
+            end_calls=_call_names(calls),
             start_time_sec=drill_start_sec,
             end_time_sec=total_frames / fps if fps > 0 else None,
         )
 
     # ---- Build candidate list (shared scan core) --------------------------
-    candidates = _qualifying_candidates(segments, drill_start_sec, set(required))
-    candidate_summaries = [_candidate_summary(s, required) for s in candidates]
+    candidates = _qualifying_candidates(segments, drill_start_sec, calls)
+    candidate_summaries = [_candidate_summary(s) for s in candidates]
 
     if not candidates:
         return DrillWindow(
@@ -337,7 +378,7 @@ def compute_drill_window(
             end_uncertain=True,
             decision_reason="no_clearance_phrase_found",
             candidates=candidate_summaries,
-            required_words=required,
+            end_calls=_call_names(calls),
             start_time_sec=drill_start_sec,
             end_time_sec=total_frames / fps if fps > 0 else None,
         )
@@ -353,7 +394,7 @@ def compute_drill_window(
         grace_tail=grace_tail,
         total_frames=total_frames,
         candidate_summaries=candidate_summaries,
-        required=required,
+        calls=calls,
     )
 
 
@@ -361,8 +402,8 @@ class DrillEndDetector:
     """Stateful, incremental drill-end detector for streaming transcription.
 
     Fed the current-pass transcript segments via :meth:`update` as audio
-    arrives. Fires on the **first** qualifying segment (contains every
-    required word, starts at/after the drill start) — but only after
+    arrives. Fires on the **first** qualifying segment (contains every word
+    of a drill-end call, spoken at/after the drill start) — but only after
     **LocalAgreement-2** confirmation: the qualifying segment must appear in
     two consecutive passes before it is trusted, so a one-off mis-hearing of
     "clear" cannot end the drill early. Shares the exact scan/select/build
@@ -387,8 +428,7 @@ class DrillEndDetector:
         self.drill_start_frame = max(1, int(drill_start_frame))
         self.drill_start_sec = (self.drill_start_frame - 1) / self.fps if self.fps > 0 else 0.0
         self.total_frames = max(1, int(total_frames))
-        self.required = _parse_required_words(config.get("drill_window_required_words"))
-        self.required_set = set(self.required)
+        self.calls = end_calls(config)
         self.min_score = float(config.get("drill_window_min_align_score", DEFAULT_MIN_ALIGN_SCORE))
         self.grace_tail = float(config.get("drill_window_grace_tail_sec", GRACE_TAIL_SEC))
         # Latest full-transcript pass (each pass supersedes the previous —
@@ -419,7 +459,7 @@ class DrillEndDetector:
         """
         self._segments = list(segments or [])
         candidates = _qualifying_candidates(
-            self._segments, self.drill_start_sec, self.required_set
+            self._segments, self.drill_start_sec, self.calls
         )
         prev, self._prev_calls = self._prev_calls, [c[1]["end_sec"] for c in candidates]
         confirmed = [c for c in candidates
@@ -433,7 +473,7 @@ class DrillEndDetector:
     def finalize(self) -> DrillWindow:
         """Stream ended without a confirmed fire — batch rule over all."""
         candidates = _qualifying_candidates(
-            self._segments, self.drill_start_sec, self.required_set
+            self._segments, self.drill_start_sec, self.calls
         )
         if not candidates:
             return DrillWindow(
@@ -441,8 +481,8 @@ class DrillEndDetector:
                 end_frame=self.total_frames,
                 end_uncertain=True,
                 decision_reason="no_clearance_phrase_found",
-                candidates=[_candidate_summary(s, self.required) for s in candidates],
-                required_words=self.required,
+                candidates=[_candidate_summary(s) for s in candidates],
+                end_calls=_call_names(self.calls),
                 start_time_sec=self.drill_start_sec,
                 end_time_sec=self.total_frames / self.fps if self.fps > 0 else None,
             )
@@ -451,7 +491,7 @@ class DrillEndDetector:
 
     def _build(self, chosen: Tuple[Dict[str, Any], Dict[str, Any]], reason: str) -> DrillWindow:
         candidates = _qualifying_candidates(
-            self._segments, self.drill_start_sec, self.required_set
+            self._segments, self.drill_start_sec, self.calls
         )
         return _window_from_candidate(
             chosen,
@@ -461,8 +501,8 @@ class DrillEndDetector:
             fps=self.fps,
             grace_tail=self.grace_tail,
             total_frames=self.total_frames,
-            candidate_summaries=[_candidate_summary(s, self.required) for s in candidates],
-            required=self.required,
+            candidate_summaries=[_candidate_summary(s) for s in candidates],
+            calls=self.calls,
         )
 
 

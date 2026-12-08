@@ -52,9 +52,6 @@ dependencies:
       - opencv-python
       - av
 
-      # ----- GUI (Config Builder + Mapper tools) ----------------------------
-      - PyQt5
-
       # ----- Deep-learning runtime ------------------------------------------
       # PyPI's default Windows wheels are CPU; see the README "CUDA users"
       # section to install matching cu### wheels. torch 2.8 satisfies NeMo's

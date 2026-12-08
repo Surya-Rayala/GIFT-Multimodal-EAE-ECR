@@ -8,7 +8,7 @@ Python integration engine for processing session videos using metadata in a `.vm
 - [Installation](#installation)
 - [Desktop tools — the setup pipeline](#desktop-tools--the-setup-pipeline)
   - [1. Scaled Point Viewer](#1-scaled-point-viewer)
-  - [2. Mapper tool](#2-mapper-tool)
+  - [2. Mapper tool (being retired)](#2-mapper-tool-being-retired)
   - [3. Config Builder tool](#3-config-builder-tool)
   - [5. Analysis Viewer](#5-analysis-viewer)
 - [Usage](#usage)
@@ -151,22 +151,21 @@ feeds the next:
 
 1. **Scaled Point Viewer** — `python -m src.utils.scaled_point_viewer`
    Place real-world reference points on the room map from wall measurements.
-2. **Mapper tool** — `python -m src.utils.mapper_viewer`
-   Align the camera to the map, and mark entry zones, POD targets, and the room boundary.
-3. **Config Builder** — `python -m src.utils.config_builder_app`
-   Bundle the mapper outputs + scoring knobs into a ready-to-use `config.json`.
-4. **Run the engine** — `run_engine_local.py` (local) / `run_engine.py` (server) — see [Usage](#usage).
-5. **Analysis Viewer** — `python -m src.utils.analysis_viewer`
+2. **Config Builder** — `python -m src.utils.config_builder`
+   Map the room (camera points, entry zones, outline) or reuse a saved room, then
+   save the room's files and its `config.json`.
+3. **Run the engine** — `run_engine_local.py` (local) / `run_engine.py` (server) — see [Usage](#usage).
+4. **Analysis Viewer** — `python -m src.utils.analysis_viewer`
    View and compare the results, and make instructor adjustments (POD mark, drill end, flag bin).
 
 ### Node.js is auto-installed
 
-The three desktop apps (Scaled Point Viewer, Mapper, Analysis Viewer) are
-Tauri + Vue apps. **You don't need to install Node.js yourself** — on first
+The four desktop apps (Scaled Point Viewer, Mapper, Config Builder, Analysis
+Viewer) are Tauri + Vue apps. **You don't need to install Node.js yourself** — on first
 launch each app reuses a system Node ≥ 20 if present, otherwise downloads a
 small portable Node into `~/.cache/gift-meae/node/` and installs the frontend
 packages once. The first launch can take a minute (download + build); later
-launches start in seconds. The three apps share a single hoisted `node_modules`
+launches start in seconds. The apps share a single hoisted `node_modules`
 and one Rust build cache (`.build/`) so they don't each consume gigabytes.
 
 ### What gets committed to git
@@ -182,7 +181,8 @@ clone therefore stays lightweight; the desktop apps regenerate what they need.
 Standalone desktop app (Tauri + Vue 3 + FastAPI sidecar) that places **accurate
 reference points on a map** when all you know is each point's **real-world
 distance to its two nearest walls** and those **walls' real lengths**. The saved
-points are later used to set up the camera↔map homography in the Mapper.
+points are later used to set up the camera↔map homography in the Config Builder's
+Map step (pick points on the map with these markers).
 
 ```bash
 conda activate gift-meae
@@ -233,126 +233,95 @@ and `<name>_scaler_project.json` (reload/edit later). It replaces the older PyQt
   meet at 90° — oblique corners work, as long as you give each wall's true length
   and the two perpendicular distances.
 
-## 2. Mapper tool
+## 2. Mapper tool (being retired)
 
-Cross-platform desktop app that helps you author the four per-room files the config builder needs (Tauri shell + Vue 3 frontend + FastAPI Python sidecar). Walks you through Setup → Align Camera to Map → Mark Entry Zones → Mark POD Targets → Outline the Room as a 5-step wizard, with contextual help on each step.
+The Config Builder now does everything the Mapper did (its **Room** and **Map** steps). The separate app still starts with `python -m src.utils.mapper_viewer` and will be removed once the merged Config Builder has been checked; use the Config Builder for new rooms.
 
-The four output files (named with your project prefix):
+## 3. Config Builder tool
 
-- `*_mapping.txt` — camera↔map point pairs (homography) → `point_mapping_path`
-- `*_entry_polygons.txt` — entry/door regions on the map → `entry_polys_path`
-- `*_POD_points.txt` — single points on the map → `POD`
-- `*_room_boundary.txt` — outline of the walkable/trackable area → `Boundary`
+Cross-platform desktop app (Tauri + Vue 3 + FastAPI sidecar) that maps a room and writes its config file. Seven steps, with help on each: Setup → Room → Map → Scoring → Speech → Processing → Save.
 
 ### What it’s for (in plain English)
 
-The engine takes people detected in the **camera video** and places them onto a **top‑down map** of the room. This mapper teaches the system how to translate between those two views by:
-
-1) picking matching points in the camera view and the map (so the system knows how to line them up), and
-2) drawing the important regions on the map (where the room boundary is, where entries are, and POD locations).
+The engine places the people it sees in the **camera video** onto a **top-down map** of the room. The Config Builder teaches it how: matching points between the camera view and the map, the door regions where entries are detected, and the room's walls. It saves these as the room's files, and puts them together with the scoring settings into one config file. Everything else (models, tracker, thresholds) uses the engine's built-in defaults, so configs stay short and the same across rooms.
 
 ### Run
 
 ```bash
 conda activate gift-meae
-python -m src.utils.mapper_viewer
+python -m src.utils.config_builder
+# optional: start with the save folder filled in
+python -m src.utils.config_builder --project-dir input
 ```
 
-A native window opens. **Node.js is auto-installed** on first launch (see
-[Node.js is auto-installed](#nodejs-is-auto-installed)) and the frontend packages
-install once into the shared workspace `node_modules`; later launches start in
-seconds. The Rust shell spawns the Python sidecar internally and tears it down on
-window close — no other terminals to manage.
+A native window opens. **Node.js is auto-installed** on first launch (see [Node.js is auto-installed](#nodejs-is-auto-installed)); later launches start in seconds.
 
 ### Basic workflow
 
-1) **Setup** — pick the map image, a camera reference (a video — then scrub to the frame you want — or a single frame image), the save folder, and a short project name.
+1) **Setup** — **New config**, or **Open existing** to change one. Choose the save folder (usually your Input Folder, next to the vmeta files) and a file name such as `Iguana.json`.
 
-2) **Align Camera to Map** — alternate clicks: a recognizable spot in the **Camera** view, then the matching spot on the **Map**. Aim for 4+ well-spread pairs. Drag any existing point to fine-tune. **Save this step** writes `<project>_mapping.txt`.
+2) **Room** — two ways in:
+   - **Use a saved room**: choose its room folder; the maps, camera view and all points fill in. If the folder holds several rooms, pick one by name.
+   - **Map a new room**: choose the **clean map** (no markers; the engine draws on it), the **map to pick points on** (the same map with markers, e.g. from the Scaled Point Viewer; must be the same size), and the **camera view** (a video and frame, or a frame image).
 
-3) **Mark Entry Zones** — on the **Map**, click vertices around each door/entry. Press **Confirm polygon** to close (don’t draw the closing edge yourself). Press **New polygon** for additional zones. **Save this step** writes `<project>_entry_polygons.txt`.
+   Every room has a **name** and a **room folder** (default: the config's save folder). The preview draws the outline (green), entry zones (blue) and camera points on the map.
 
-4) **Mark POD Targets** — on the **Map**, click to drop each POD pin. **Save this step** writes `<project>_POD_points.txt`.
+3) **Map** — three tabs:
+   - **Camera points**: click a spot on the camera view, then the same spot on the map. 4 or more well-spread pairs on the floor.
+   - **Entry zones**: click around each door region, then **Confirm zone**.
+   - **Room outline**: click the room's corners in order, then confirm.
 
-5) **Outline the Room** — on the **Map**, click vertices along the walls (CW or CCW). Press **Confirm boundary** when finished. **Save this step** writes `<project>_room_boundary.txt`.
+   Points loaded from a saved room or an older config show here and can be dragged, deleted or redone. Each canvas pans (drag) and zooms (Ctrl + scroll).
 
-You can navigate freely between steps via the progress bar at the top. The Next button is gated only on Setup (mandatory fields). Each canvas supports pan (drag), zoom (Ctrl + scroll), and point drag.
+4) **Scoring** — team size, the two hesitation gaps (1 s; 2 s between the 2nd and 3rd entrant), and the sector-of-fire width (20°).
 
-## 3. Config Builder tool
+5) **Speech** — find the drill end from speech, the **drill-end calls** (one per line: add one for each way your teams say it, e.g. "room clear", "all clear"), where speech recognition runs, and noise cleanup.
 
-This repository also includes a **GUI config builder** that helps you assemble a valid `config.json` for a scenario without hand-editing JSON.
+6) **Processing** — where the video models run (`cpu` / `cuda` / `mps`), whether speech is transcribed alongside the video, and the **Live streams** limits (used only when the vmeta points at a stream URL; the defaults suit GIFT sessions).
 
-It is designed to work together with the **Mapper tool**:
+7) **Save** — lists anything that needs fixing, every value (changed ones are marked), each room file (**new**, **replaced** or **up to date**) and the exact JSON. **Save** writes the room files that changed, then the config. Existing files are replaced only after you confirm.
 
-- Mapper produces the `.txt` files (POD points, boundary polygon, entry polygons, and point mapping)
-- Config Builder loads those files, lets you adjust the main scoring/behavior knobs, previews everything on the map, and saves a ready-to-use `config.json`
+### The room folder
 
-### What it’s for (in plain English)
+A room's files sit in its room folder, named after the room. Several rooms can share one folder.
 
-If the mapper tool is where you *draw* and *measure* the room, the config builder is where you *bundle those results* into one clean “settings file” (`config.json`) that the engine can read.
+| File | Holds |
+|---|---|
+| `<name>_map.png` | The clean map (copied from the one you chose; keeps its extension). All points are in its pixels. |
+| `<name>_mapping.txt` | Camera-to-map points, one pair per line: `cam_x, cam_y, map_x, map_y`. |
+| `<name>_entry_polygons.txt` | Entry zones, one per line: `x1,y1, x2,y2, ...`. |
+| `<name>_room_boundary.txt` | The room outline on one line: `x1,y1, x2,y2, ...`. |
+| `<name>_mapper.json` | The list of these files, the map size, and the map and camera view the points were picked on (so the room reopens ready to edit). |
 
-### How to open
-
-```bash
-python -m src.utils.config_builder_app
-```
-
-### What you need before using it
-
-You’ll typically generate these with the **Mapper tool** and keep them in your Input Folder (often under `Misc-Data/`):
-
-- POD points file (`*_map_points.txt` or similar)
-- Room boundary file (`*_room_boundary.txt`)
-- Entry polygons file (`*_entry_polygons.txt`)
-- Point mapping file (`*_mapping.txt`)
-- Map image (`.png/.jpg`) used for overlays
+Older folders with only the three `.txt` files (e.g. `project_mapping.txt`) still open; choose the clean map yourself.
 
 ### Required inputs (cannot save without these)
 
-The app will not enable **Save** until all required items are selected:
+- Room name and room folder
+- Clean map (and, if used, a map to pick points on of the same size)
+- Camera points (4+ pairs)
+- Entry zones (1+)
+- Room outline (3+ points)
+- Save folder and file name
 
-- `POD` points (loaded from a points `.txt`)
-- `Boundary` polygon (loaded from a boundary `.txt`)
-- `MapPath` (map image)
-- `point_mapping_path` (mapping `.txt`)
-- `entry_polys_path` (entry polygons `.txt`)
-- **Project Root folder** (where `config.json` will be saved)
+### What the config contains
 
-### Basic workflow
+- The room files — `MapPath`, `point_mapping_path`, `entry_polys_path` — and the outline as `Boundary` points. Files inside the config's folder are stored **relative** to it (so the folder can move as a whole); files elsewhere are stored as absolute paths.
+- Every setting from steps 4–6, written out even when it is at its default.
+- `_comments` — a plain-English note for each key.
 
-1) **Set Project Root**
-   - This is the folder where `config.json` will be saved.
-   - The builder will try to store selected file paths as **relative paths** when possible.
+See [Config file](#config-file-spaceenvironment-metadata) for every key.
 
-2) **Load core inputs (Required)**
-   - Pick the POD points file, boundary file, map image, point mapping file, and entry polys file.
+### Opening an older config
 
-3) **Adjust main knobs (Main tab)**
-   - These control scoring/behavior such as visual angle, threat interaction time, entry time threshold, POD working radius, POD capture threshold, coverage time threshold, and the stay-along-wall setting.
-   - **Per‑POD time limits** auto-expand to match the number of PODs.
+Keys the engine no longer uses (e.g. `POD`, `pod_time_limits`, `coverage_time_threshold`) and keys equal to the built-in default (e.g. `det_model`, `keypoint_indices`) are left out. `drill_window_required_words` becomes `drill_end_calls`. Other keys the engine still reads are kept as they are. Setup and Save list what was left out and what was kept.
 
-4) **Use the live preview**
-   - The map preview shows:
-     - boundary polygon
-     - POD points with labels
-     - POD working-radius circles
-     - a “wall band” visualization related to the stay‑along‑wall metric
-   - You can drag POD points in the preview; the builder will update its internal values (and may also rewrite the source POD `.txt` file if it can).
-
-5) **Advanced tab (optional)**
-   - Change model paths, thresholds, device selection, gaze keypoints, enemy tracking settings, etc.
-   - Defaults are pre-filled so most users don’t need to edit this.
-
-6) **Save `config.json`**
-   - Click **Save config.json…** once all required inputs are provided.
-   - The saved JSON includes an `_comments` section explaining each field.
+The room comes from the config's files: its map, points and stored outline. The room name and folder start as those of its mapping file (e.g. `project` for `project_mapping.txt`); give the room a proper name and Save writes it as a room folder. Re-saving gives the engine the same settings as the original.
 
 ### Tips
 
-- Keep the coordinate systems consistent:
-  - POD points + boundary + entry polygons must be in the same pixel coordinate system as the map image.
-  - The point mapping file must map from **video pixels** to **map pixels** for that same map image.
-- If you move your Input Folder, re-open the builder and re-save so relative paths remain valid.
+- Keep the coordinates consistent: the outline and entry zones are in map-image pixels, and the camera points map video pixels to that same map image.
+- Keep the config next to its `Misc-Data/` folder so the room paths stay relative and the whole Input Folder can be moved or copied.
 
 
 ## 5. Analysis Viewer
@@ -483,16 +452,7 @@ The Input Folder must contain:
   - If you rename videos, you must update the corresponding references in the `.vmeta.xml`.
 
 - **`Misc-Data/` folder**
-  - Contains additional supporting assets used by certain modules:
-
-  - **Map image**
-    - Used for mapping/visualization.
-
-  - **`point_mappings`**
-    - Used to initialize the mapper.
-
-  - **`entry_polys`**
-    - Used to define and restrict entry to a specific entry region.
+  - One room folder per room (e.g. `Misc-Data/Iguana/`), written by the Config Builder: the clean map, the camera-to-map points, the entry zones and the room outline (see [The room folder](#the-room-folder)).
 
 #### Output Folder
 
@@ -566,135 +526,100 @@ Below is a minimal example:
 - The root element is `<lom>` with an IEEE LOM XML namespace; keep this structure as shown.
 - The engine expects the `identifier/catalog` values above (especially `start_time`, `offset`, `title`, and `space_metadata_file`).
 
-> A tool for creating environment files is currently under development.
-
 ### Config file (space/environment metadata)
 
-The config file referenced by the Vmeta field `space_metadata_file` (for example `config.json`) provides the **spatial layout**, **mapping assets**, and **model/runtime settings** used by the pipeline.
+The config file referenced by the vmeta field `space_metadata_file` (for example `Iguana.json`) describes **one room**: its room files, the scoring settings, and a few processing choices. Make it with the [Config Builder](#3-config-builder-tool); you rarely need to edit it by hand.
 
-A typical config looks like this (comments shown here for explanation; your actual JSON may omit them):
+A complete config looks like this:
 
 ```json
 {
-  "POD": [[75, 263], [75, 53], [290, 263], [397, 263]],
+  "MapPath": "Misc-Data/Iguana/Iguana_map.png",
+  "point_mapping_path": "Misc-Data/Iguana/Iguana_mapping.txt",
+  "entry_polys_path": "Misc-Data/Iguana/Iguana_entry_polygons.txt",
   "Boundary": [[22, 0], [450, 0], [450, 316], [22, 316]],
 
-  "point_mapping_path": "Misc-Data/point_mapping_SQ19.txt",
-  "entry_polys_path": "Misc-Data/generated_entry_polys.txt",
-  "MapPath": "Misc-Data/map_image.png",
+  "team_size": 4,
+  "HESITATION_THRESHOLD": 1.0,
+  "HESITATION_THRESHOLD_SECOND": 2.0,
+  "pod_sector_angle_degrees": 20.0,
 
-  "det_model": "rtmdet-m-person-640",
-  "det_weights": "models/detect-best-mAP.pth",
-  "det_cat_ids": [0],
+  "enable_transcription": true,
+  "drill_end_calls": ["room clear"],
+  "transcription_device": "cpu",
+  "enable_denoise": false,
 
-  "pose2d_config": "rtmpose-x-halpe26-384x288",
-  "pose2d_weights": "models/pose.pth",
-
-  "box_conf_threshold": 0.3,
-  "pose_conf_threshold": 0.3,
-
-  "keypoint_indices": [15, 16],
   "device": "cpu",
-
-  "boundary_pad_pct": 0.05,
-  "track_enemy": true,
-  "enemy_ids": [99],
-
-  "visual_angle_degrees": 20.0,
-  "min_threat_interaction_time_sec": 1.0,
-  "entry_time_threshold_sec": 2.0,
-
-  "pod_working_radius": 40.0,
-  "pod_capture_threshold_sec": 0.1,
-  "pod_time_limits": [1, 3, 1.5, 2],
-
-  "coverage_time_threshold": 3.0,
-  "stay_along_wall_pWall": 0.2,
-
-  "gaze_keypoint_map": {"NOSE": 0, "LEYE": 1, "REYE": 2, "LEAR": 3, "REAR": 4}
+  "streaming_transcription": true
 }
 ```
 
+The room files are required; every other key is optional and falls back to the value shown. Settings not listed here (models, tracker, overlay details) have fixed defaults in the engine (see [Optional engine settings](#optional-engine-settings)).
+
 #### Path resolution
 
-- Paths such as `Misc-Data/...` are typically **relative to the Input Folder**.
-- `det_model` / `pose2d_config` are **architecture tags** consumed by the in-repo runtime (`rtmdet-m-person-640` / `rtmpose-x-halpe26-384x288`). The legacy `libs/mmpose/...` config-string paths are still accepted (deprecated; resolves to the same tags).
-- Model weights such as `models/detect-best-mAP.pth` and `models/pose.pth` are typically **relative to the repository root**. Drop new fine-tuned `.pth` checkpoints in directly — the runtime strips optimizer/EMA/meta blobs in-memory at load time.
-
-If you reorganize folders, update these paths accordingly.
+- Room files (`MapPath`, `point_mapping_path`, `entry_polys_path`) are **relative to the config file's folder** (absolute paths work too).
+- Model weights (`det_weights`, `pose2d_weights`) are **relative to the repository root**.
 
 #### Field reference
 
-##### Spatial layout and mapping assets
+##### Room (the room folder)
 
-- `POD`: list of **POD points** on the map image, each as `[x, y]` in **map pixel coordinates**.
-  - Used for POD assignment and POD capture analysis, and to render POD overlays on map videos.
+| Key | Meaning |
+|---|---|
+| `MapPath` | The clean room map (`*_map.png`). Everything below is in its pixel coordinates. |
+| `point_mapping_path` | Camera-to-map point pairs (`*_mapping.txt`). |
+| `entry_polys_path` | Entry zones around the doors (`*_entry_polygons.txt`). |
+| `Boundary` | The room outline as `[x, y]` map points (from `*_room_boundary.txt`, written inline). |
 
-- `Boundary`: polygon defining the **room boundary**, as a list of `[x, y]` vertices in **map pixel coordinates**.
-  - Used to clamp/project mapped positions and to support boundary-aware computations (coverage/gaze).
+##### Scoring
 
-- `point_mapping_path`: path to a pixel→map coordinate mapping file (used by the mapper).
-  - This is typically a text file under `Misc-Data/`.
+| Key | Default | Meaning |
+|---|---|---|
+| `team_size` | 4 | Number of team members scored (the first N to enter). |
+| `HESITATION_THRESHOLD` | 1.0 | Gap (s) allowed between consecutive entrants before it counts as hesitation. |
+| `HESITATION_THRESHOLD_SECOND` | 2.0 | Gap (s) allowed between the 2nd and 3rd entrant (doctrine allows more time there). |
+| `pod_sector_angle_degrees` | 20 | Width of each member's sector of fire for the two POD metrics (see [POD establishment & orientation metrics](#pod-establishment--orientation-metrics)). |
 
-- `entry_polys_path`: path to entry-region polygons.
-  - Used to allow entry points near doors even if slightly outside the main boundary.
+The wall metric, entrance vectors and the POD moment have no settings: they adapt to each person and room.
 
-- `MapPath`: path to the static room map image used for map-based overlays and coverage.
+##### Speech and drill end
 
-##### Models and inference
+| Key | Default | Meaning |
+|---|---|---|
+| `enable_transcription` | true | Transcribe the audio to find the drill-end call (the drill end). |
+| `drill_end_calls` | `["room clear"]` | The calls that end the drill, e.g. `["room clear", "all clear"]`. A call counts when all its words are heard in one sentence, in any order; any listed call counts and the earliest one heard ends the drill. |
+| `transcription_device` | `cpu` | Device for speech recognition: `cpu`, `cuda` or `mps`. |
+| `enable_denoise` | false | Clean noisy audio before transcription. |
 
-- `det_model`: detector **architecture tag** — currently `rtmdet-m-person-640`. The legacy MMDetection config-string path also works (deprecated).
-- `det_weights`: checkpoint weights for the detector.
-- `det_cat_ids`: detector category IDs to keep (commonly `[0]` for COCO person; the deployed person detector is single-class so this is informational).
+More speech keys are in [TRANSCRIPTION.md](TRANSCRIPTION.md#config-keys).
 
-- `pose2d_config`: pose **architecture tag** — currently `rtmpose-x-halpe26-384x288`.
-- `pose2d_weights`: checkpoint weights for the 2D pose model.
+##### Processing
 
-- `pose_backend` / `pose_model_size` / `auto_download_models` / `pose_backend_weights`: optional pose-backend selection — switch the pose stage between the default fine-tuned 26-kp model, official size variants (t/s/m/l/x, auto-downloadable), 133-kp whole-body (RTMW), or 3D (RTMW3D), with identical downstream behavior via the canonical keypoint adapter. **See [MODELS.md](MODELS.md) for the full model documentation.**
-
-- `box_conf_threshold`: minimum bounding-box confidence to accept a detection (post-NMS filter).
-- `pose_conf_threshold`: minimum keypoint confidence to accept keypoints and render gaze/triangles.
-
-- `device`: compute device for the PyTorch backend (e.g., `cpu`, `cuda`, `mps`). The runtime upgrades to ONNX or TensorRT automatically when `models/*.onnx` / `models/*.engine` artifacts are present alongside the weights — see [Step 5 — Optional Export](#step-5--optional-export-accelerated-runtime-artifacts) for how to produce them.
-
-##### Tracking and boundary behavior
-
-- `keypoint_indices`: keypoint indices used by the tracker for keypoint-based positioning logic.
-- `boundary_pad_pct`: extra padding (fraction) around the boundary used when validating positions.
-- `track_enemy`: enable/disable enemy tracking behaviors.
-
-- `enemy_ids`: track IDs considered enemies (used for fall detection, gaze/coverage filtering, threat clearance).
-
-##### Metrics/scoring parameters
-
-- `visual_angle_degrees`: full field-of-view angle (degrees) used for gaze triangles, map gaze/coverage, and threat-clearance.
-- `min_threat_interaction_time_sec`: minimum interaction time (seconds) required to count a threat as cleared.
-- `entry_time_threshold_sec`: max allowed team entry span (seconds) for full score in `TOTAL_TIME_OF_ENTRY`.
-
-- `pod_working_radius`: radius (map pixels) around each POD used to compute work areas for POD capture analysis.
-- `pod_capture_threshold_sec`: seconds required inside a POD work area to count as captured.
-- `pod_time_limits`: per-POD time limits (seconds) for `POD_CAPTURE_TIME` scoring.
-  - If the scenario has fewer POD time limits than PODs, the engine may extend/reuse defaults depending on implementation.
-
-- `coverage_time_threshold`: seconds of sustained coverage needed for full score in `TOTAL_FLOOR_COVERAGE_TIME`.
-- `stay_along_wall_pWall`: sensitivity/threshold for the `STAY_ALONG_WALL` metric (higher is typically stricter wall adherence).
-- `pod_sector_angle_degrees` (default `20`): full apex angle of each member's sector-of-fire triangle for the POD orientation metrics (`POD_SECTOR_COVERAGE` / `POD_MUTUAL_FACING`). This is deliberately the **only** POD-orientation knob — pause detection and orientation estimation are fully automatic (see [POD establishment & orientation metrics](#pod-establishment--orientation-metrics)).
+| Key | Default | Meaning |
+|---|---|---|
+| `device` | `cpu` | Device for detection and pose: `cpu`, `cuda` or `mps`. ONNX/TensorRT files next to the weights are used automatically (see [accelerated runtime artifacts](#optional--accelerated-runtime-artifacts)). |
+| `streaming_transcription` | true | Transcribe while the video is processed. `false` transcribes the whole recording first and frees the speech model before the video loop, for testing recorded videos on machines with little memory (see [Constrained machines](#constrained-machines-laptops-and-the-streaming-asr)). Ignored for live streams. |
 
 ##### Live streams
 
-- `stream_max_wait_sec`, `stream_preroll_sec`, `stream_connect_timeout_sec`, `stream_idle_timeout_sec`, `stream_max_after_drill_end_sec`, `stream_max_after_entry_sec`, `stream_max_duration_sec`: waiting for the instructor's start press and the limits that end a session nobody stops. See [Live streams & instructor start/stop](#config-keys).
+`stream_max_wait_sec`, `stream_preroll_sec`, `stream_connect_timeout_sec`, `stream_idle_timeout_sec`, `stream_max_after_drill_end_sec`, `stream_max_after_entry_sec`, `stream_max_duration_sec`, `stream_keep_capture`: waiting for the instructor's start press and the limits that end a session nobody stops. Only used when the vmeta points at a stream. See [Live streams & instructor start/stop](#config-keys).
 
-##### Gaze keypoints
+##### Optional engine settings
 
-- `gaze_keypoint_map`: mapping of named facial keypoints to indices (Halpe26 indices are commonly used).
-  - Used to compute gaze direction (nose/eyes/ears).
+Leave these out unless you have a reason; the engine uses the defaults below.
 
-#### Tips
+| Key | Default | Meaning |
+|---|---|---|
+| `det_model`, `det_weights` | `rtmdet-m-person-640`, `models/detect-best-mAP.pth` | Person detector. |
+| `pose2d_config`, `pose2d_weights` | `rtmpose-x-halpe26-384x288`, `models/pose.pth` | Pose model. Other backends and sizes (`pose_backend`, `pose_model_size`, ...) are in [MODELS.md](MODELS.md). |
+| `box_conf_threshold`, `pose_conf_threshold` | 0.3, 0.3 | Minimum detection and keypoint confidence. |
+| `keypoint_indices` | `[15, 16]` | Keypoints (ankles) the tracker places on the map. |
+| `boundary_pad_pct` | 0.05 | Margin around the room outline when checking positions. |
+| `visual_angle_degrees` | 20 | Width of the gaze cone drawn in the gaze videos. |
+| `preserve_audio` | true | Keep the audio in the camera-view videos. |
 
-- Start with `device: "cpu"` until your environment is verified.
-- Keep map coordinate systems consistent:
-  - `POD` and `Boundary` must be in the same pixel coordinate system as `MapPath`.
-  - `point_mapping_path` must map from video pixels to this same map coordinate system.
+Older configs may still contain keys for metrics that were removed (`POD`, `pod_groups`, `pod_working_radius`, `pod_capture_threshold_sec`, `pod_time_limits`, `coverage_time_threshold`, `min_threat_interaction_time_sec`, `entry_time_threshold_sec`, `enemy_ids`, `frame_rate`). They are ignored; opening and saving the config in the Config Builder removes them. The older `drill_window_required_words` (`"room,clear"`) is read as one drill-end call, and the Config Builder saves it as `drill_end_calls`.
 
 ### Running the engine (backend)
 

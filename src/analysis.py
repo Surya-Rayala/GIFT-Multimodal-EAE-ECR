@@ -73,42 +73,6 @@ def _normalize_point(pt: Any) -> Optional[Tuple[float, float]]:
         return None
 
 
-def _normalize_pods_cfg(pods_cfg: Any) -> List[Tuple[float, float]]:
-    if pods_cfg is None:
-        return []
-
-    try:
-        arr = np.asarray(pods_cfg, dtype=float)
-    except Exception:
-        arr = None
-
-    if arr is not None:
-        if arr.size == 0:
-            return []
-        if arr.ndim == 1:
-            if arr.shape[0] < 2:
-                return []
-            return [(float(arr[0]), float(arr[1]))]
-
-        out: List[Tuple[float, float]] = []
-        for row in arr:
-            row = np.asarray(row, dtype=float).reshape(-1)
-            if row.size < 2:
-                continue
-            out.append((float(row[0]), float(row[1])))
-        return out
-
-    out: List[Tuple[float, float]] = []
-    for row in pods_cfg:
-        try:
-            if row is None or len(row) < 2:
-                continue
-            out.append((float(row[0]), float(row[1])))
-        except Exception:
-            continue
-    return out
-
-
 def _frame_to_time_sec(frame_1based: Optional[int], frame_rate: float) -> Optional[float]:
     if frame_1based is None:
         return None
@@ -274,12 +238,9 @@ def _build_artifact_entry(path: Optional[str], label: str, artifact_type: str) -
 # each slot independently (a "Motion" or "Gaze" mode appears only when its
 # camera or map artifact resolves).
 _MOTION_CAMERA_SUFFIX_PRIORITY: List[str] = [
-    "_Tracking_WithClearance",  # annotate_camera_tracking_with_clearance
     "_Tracking_Overlays",       # annotate_camera_video
 ]
 _MOTION_MAP_SUFFIX_PRIORITY: List[str] = [
-    "_Tracking_PodAreasWithTrails",  # annotate_map_pod_with_paths_video
-    "_Tracking_PodAreas",            # annotate_map_pod_video
     "_Tracking_Map",                 # annotate_map_video
 ]
 _GAZE_CAMERA_SUFFIX_PRIORITY: List[str] = [
@@ -366,7 +327,6 @@ def build_analysis_session(
     total_frames: int = 0,
     duration_sec: Optional[float] = None,
     start_time: Any = None,
-    map_img: Any = None,
     output_directory: Optional[str] = None,
     tracker_output_json_path: Optional[str] = None,
     position_cache_path: Optional[str] = None,
@@ -406,7 +366,6 @@ def build_analysis_session(
       }
     """
     frame_rate = float(frame_rate or config.get("frame_rate", 30.0) or 30.0)
-    pods_cfg = _normalize_pods_cfg(config.get("POD", []))
     num_tracks = team_size(config)
 
     selected_tracks = _select_entry_tracks(
@@ -414,20 +373,6 @@ def build_analysis_session(
         inroom_ids=inroom_ids,
         num_tracks=num_tracks,
     )
-
-    # POD centroid is retained only as informational metadata in the output
-    # payload; it is no longer part of the entry-direction calculation.
-    if pods_cfg:
-        _pod_centroid = np.mean(np.asarray(pods_cfg, dtype=float), axis=0)
-        centroid_xy = [float(_pod_centroid[0]), float(_pod_centroid[1])]
-    elif map_img is not None:
-        try:
-            h, w = map_img.shape[:2]
-            centroid_xy = [float(w / 2.0), float(h / 2.0)]
-        except Exception:
-            centroid_xy = [0.0, 0.0]
-    else:
-        centroid_xy = [0.0, 0.0]
 
     # Door axes (per-door (p̂_A, p̂_B, n_in, type)) drive entry-side classification.
     boundary_cfg = config.get("Boundary")
@@ -862,7 +807,6 @@ def build_analysis_session(
                 "alternation_count": int(vector_alternation_count),
                 "window_sec": float(vector_window_sec),
                 "window_frames": max(1, int(round(vector_window_sec * frame_rate))),
-                "centroid_xy": centroid_xy,
                 "vectors": vectors,
                 "vector_transitions": vector_transitions,
             },
@@ -1030,7 +974,6 @@ def build_analysis_session(
             "frame_rate": float(frame_rate),
             "num_expected_entries": int(num_tracks),
             "selected_track_ids_in_order": [int(track_id) for track_id, _traj in selected_tracks],
-            "centroid_xy": centroid_xy,
             "entries": entries,
             "vectors": vectors,
             "vector_transitions": vector_transitions,
@@ -1854,7 +1797,6 @@ def _v2_metric_summary(
             "alternation_count": ev_raw.get("alternation_count"),
             "transition_count": ev_raw.get("transition_count"),
             "window_sec": ev_raw.get("window_sec"),
-            "centroid_xy": ev_raw.get("centroid_xy"),
         }
     if metric_id == "entrance_hesitation":
         pairs = phase_data.get("pair_gaps") or []

@@ -1,5 +1,5 @@
 // Per-step data stores in one place: pairs (homography), entry polygons,
-// POD points, and the room boundary polygon. Each step manipulates only its
+// and the room boundary polygon. Each step manipulates only its
 // own slice. App.vue handles cross-cutting concerns (save, dirty flags).
 
 import { defineStore } from 'pinia';
@@ -18,10 +18,7 @@ export const useMapperStore = defineStore('mapper', () => {
   const entryPolygons = ref<Point[][]>([]);     // confirmed polygons
   const entryDraft = ref<Point[]>([]);          // polygon being drawn
 
-  // Step 4 — POD points
-  const podPoints = ref<Point[]>([]);
-
-  // Step 5 — Room boundary (a single polygon, with confirm gate)
+  // Step 4 — Room boundary (a single polygon, with confirm gate)
   const boundary = ref<Point[]>([]);
   const boundaryConfirmed = ref<boolean>(false);
 
@@ -95,21 +92,7 @@ export const useMapperStore = defineStore('mapper', () => {
     entryDraft.value = [];
   }
 
-  // --- Step 4: POD points ----------------------------------------------
-  function podAdd(p: Point): void { podPoints.value = [...podPoints.value, p]; }
-  function podUndo(): void { podPoints.value = podPoints.value.slice(0, -1); }
-  function podMove(idx: number, p: Point): void {
-    if (idx < 0 || idx >= podPoints.value.length) return;
-    podPoints.value[idx] = p;
-    podPoints.value = [...podPoints.value];
-  }
-  function podDelete(idx: number): void {
-    if (idx < 0 || idx >= podPoints.value.length) return;
-    podPoints.value = podPoints.value.filter((_, i) => i !== idx);
-  }
-  function podClear(): void { podPoints.value = []; }
-
-  // --- Step 5: room boundary -------------------------------------------
+  // --- Step 4: room boundary -------------------------------------------
   function boundaryAdd(p: Point): void {
     if (boundaryConfirmed.value) return;
     boundary.value = [...boundary.value, p];
@@ -140,7 +123,6 @@ export const useMapperStore = defineStore('mapper', () => {
     expectedClick.value = 'camera';
     entryPolygons.value = [];
     entryDraft.value = [];
-    podPoints.value = [];
     boundary.value = [];
     boundaryConfirmed.value = false;
   }
@@ -149,7 +131,6 @@ export const useMapperStore = defineStore('mapper', () => {
     // state
     pairs, expectedClick,
     entryPolygons, entryDraft,
-    podPoints,
     boundary, boundaryConfirmed,
     // step 2 actions
     appendCameraPoint, appendMapPoint, undoPair, deletePair, clearPairs,
@@ -157,8 +138,6 @@ export const useMapperStore = defineStore('mapper', () => {
     // step 3
     entryAddPoint, entryUndo, entryMoveDraftPoint, entryConfirm, entryDelete, entryClear,
     // step 4
-    podAdd, podUndo, podMove, podDelete, podClear,
-    // step 5
     boundaryAdd, boundaryUndo, boundaryMove, boundaryConfirm, boundaryClear,
     // whole-store
     reset,

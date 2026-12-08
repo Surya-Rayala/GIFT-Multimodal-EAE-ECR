@@ -12,7 +12,6 @@ export const useUIStore = defineStore('ui', () => {
     setup: true,
     align: false,
     entries: false,
-    pods: false,
     boundary: false,
   });
 
@@ -22,7 +21,6 @@ export const useUIStore = defineStore('ui', () => {
     setup: false,
     align: false,
     entries: false,
-    pods: false,
     boundary: false,
   });
 
@@ -48,14 +46,12 @@ export const useUIStore = defineStore('ui', () => {
       setup: true,
       align: false,
       entries: false,
-      pods: false,
       boundary: false,
     };
     saved.value = {
       setup: false,
       align: false,
       entries: false,
-      pods: false,
       boundary: false,
     };
     showComplete.value = false;

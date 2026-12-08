@@ -81,9 +81,56 @@ def load_vmeta(path):
         video_file = os.path.join(dir_name, video_file)
     return cfg_file, video_file, int(start_time), role, title
 
+# Engine settings a room config may leave out. A config needs only the room
+# files, the scoring values and a few choices (what the Config Builder
+# writes); everything else takes these values, the ones every room has used.
+ENGINE_DEFAULTS = {
+    "det_model": "rtmdet-m-person-640",
+    "det_weights": "models/detect-best-mAP.pth",
+    "det_cat_ids": [0],
+    "pose2d_config": "rtmpose-x-halpe26-384x288",
+    "pose2d_weights": "models/pose.pth",
+    "box_conf_threshold": 0.3,
+    "pose_conf_threshold": 0.3,
+    "flip_test": False,
+    "compile_for_inference": False,
+    "keypoint_indices": [15, 16],
+    "boundary_pad_pct": 0.05,
+    "track_enemy": True,
+    "gaze_keypoint_map": {"NOSE": 0, "LEYE": 1, "REYE": 2, "LEAR": 3, "REAR": 4},
+    "visual_angle_degrees": 20.0,
+    "preserve_audio": True,
+    "enable_transcription": True,
+    "drill_window_enabled": True,
+    "team_size": 4,
+}
+
+# Keys older configs carry that nothing reads anymore (the metrics they fed
+# were removed; frame_rate always comes from the video). Ignored on load.
+LEGACY_KEYS = (
+    "POD", "pod_groups", "pod_working_radius", "pod_capture_threshold_sec",
+    "pod_time_limits", "coverage_time_threshold", "min_threat_interaction_time_sec",
+    "entry_time_threshold_sec", "enemy_ids", "frame_rate",
+)
+
+# Keys that were renamed: old name -> new name. On load the old key's value
+# moves to the new name (when the new one is not set). The old single
+# ``"room,clear"`` string reads as one drill-end call.
+RENAMED_KEYS = {
+    "drill_window_required_words": "drill_end_calls",
+}
+
+
 def load_config(path):
     with open(path) as config_file:
         config = json.load(config_file)
+    for key in LEGACY_KEYS:
+        config.pop(key, None)
+    for old, new in RENAMED_KEYS.items():
+        if old in config:
+            config.setdefault(new, config.pop(old))
+    for key, value in ENGINE_DEFAULTS.items():
+        config.setdefault(key, json.loads(json.dumps(value)))
 
     # Resolve every known path key (config-anchored + project-anchored) to
     # absolute, normalized form. Single source of truth lives in
@@ -92,11 +139,9 @@ def load_config(path):
     resolve_all_config_paths(config, path)
 
     boundary = np.array(config["Boundary"]).astype("int")
-    pods = np.array(config["POD"]).astype("int")
     map_image = cv2.imread(config["MapPath"]) if config.get("MapPath") else None
 
     config["Boundary"] = Polygon(boundary)
-    config["POD"] = pods
     config["Map Image"] = map_image
 
     return config

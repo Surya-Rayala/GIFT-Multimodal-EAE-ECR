@@ -407,18 +407,6 @@ class MoveAlongWall_Metric(AbstractMetric):
             getattr(ctx, "bbox_details", {}) or {}
         )
 
-        # Per-entrant POD-capture cutoff (entrant's window ends when they reach
-        # their assigned POD — same as before).
-        capture_map: Dict[int, int] = {}
-        for _, info in (getattr(ctx, "pod_capture", {}) or {}).items():
-            assigned_id = info.get("assigned_id")
-            capture_frame = info.get("capture_frame")
-            if assigned_id is not None and capture_frame is not None:
-                try:
-                    capture_map[int(assigned_id)] = int(capture_frame)
-                except Exception:
-                    continue
-
         inroom_ids = set(getattr(ctx, "inroom_ids", []) or [])
         drill_start = int(getattr(ctx, "drill_start_frame", 1) or 1)
         drill_end = getattr(ctx, "drill_end_frame", None)
@@ -451,7 +439,7 @@ class MoveAlongWall_Metric(AbstractMetric):
                 continue
 
             entry_frame = max(first + 1, drill_start)
-            end_frame = min(capture_map.get(tid, last + 1), last + 1)
+            end_frame = last + 1
             if drill_end is not None:
                 end_frame = min(end_frame, int(drill_end))
             end_frame = max(entry_frame, end_frame)
@@ -706,9 +694,6 @@ class MoveAlongWall_Metric(AbstractMetric):
         expert_bbox = _load_bbox_details(expert_folder)
         trainee_bbox = _load_bbox_details(session_folder)
 
-        expert_capture = _load_capture_frames(expert_folder)
-        trainee_capture = _load_capture_frames(session_folder)
-
         expert_entry = _entry_map(expert_tracks)
         trainee_entry = _entry_map(trainee_tracks)
 
@@ -728,13 +713,13 @@ class MoveAlongWall_Metric(AbstractMetric):
         trainee_drill_end = _load_drill_end(session_folder)
 
         expert_infos = self._prep_infos(
-            expert_tracks, expert_capture, expert_entry,
+            expert_tracks, expert_entry,
             keypoint_details=expert_kp, bbox_details=expert_bbox,
             pixel_mapper=pixel_mapper, fps=reference_fps,
             drill_end=reference_drill_end,
         )
         trainee_infos = self._prep_infos(
-            trainee_tracks, trainee_capture, trainee_entry,
+            trainee_tracks, trainee_entry,
             keypoint_details=trainee_kp, bbox_details=trainee_bbox,
             pixel_mapper=pixel_mapper, fps=trainee_fps,
             drill_end=trainee_drill_end,
@@ -799,7 +784,6 @@ class MoveAlongWall_Metric(AbstractMetric):
     def _prep_infos(
         self,
         track_dicts: List[Dict[str, Any]],
-        capture_map: Dict[int, int],
         entry_map: Dict[int, int],
         *,
         keypoint_details: Dict[Tuple[int, int], Any],
@@ -841,7 +825,7 @@ class MoveAlongWall_Metric(AbstractMetric):
                 continue
             entry_frame = first + 1
             last_seen = last + 1
-            end_frame = min(int(capture_map.get(tid, last_seen)), last_seen)
+            end_frame = last_seen
             if drill_end is not None:
                 end_frame = min(end_frame, int(drill_end))
             end_frame = max(entry_frame, end_frame)
@@ -926,7 +910,6 @@ class MoveAlongWall_Metric(AbstractMetric):
                 "observed_frames": int(seen),
                 "too_close_time_sec": round(close_frames / fps, 3) if fps > 0 else 0.0,
                 "too_far_time_sec": round(far_frames / fps, 3) if fps > 0 else 0.0,
-                "reached_pod": tid in capture_map,
             })
 
         infos.sort(key=lambda d: int(d["entry_number"] or 10**9))
@@ -1297,30 +1280,6 @@ def _load_bbox_details(folder: str) -> Dict[Tuple[int, int], Tuple[float, float,
             except (TypeError, ValueError):
                 continue
     return out
-
-
-def _load_capture_frames(folder: str) -> Dict[int, int]:
-    cache_path = pick_latest(folder, "*_PodCache.txt")
-    if cache_path is None:
-        return {}
-    try:
-        df = pd.read_csv(cache_path)
-    except Exception:
-        return {}
-    if df is None or df.empty:
-        return {}
-    cols = {c.strip().lower(): c for c in df.columns}
-    assigned_col = cols.get("assigned_id")
-    capture_frame_col = cols.get("capture_frame")
-    if assigned_col is None or capture_frame_col is None:
-        return {}
-    capture_map: Dict[int, int] = {}
-    for _, row in df[[assigned_col, capture_frame_col]].dropna().iterrows():
-        try:
-            capture_map[int(row[assigned_col])] = int(row[capture_frame_col])
-        except Exception:
-            continue
-    return capture_map
 
 
 def _track_id_from_flag(flag: Dict[str, Any]) -> Optional[int]:

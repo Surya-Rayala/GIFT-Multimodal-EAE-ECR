@@ -8,7 +8,7 @@
           'Choose a camera reference — either a video or a single frame image.',
           'Pick where to save your outputs and give the project a short name.',
         ]"
-        why="The four files this tool produces are stored in your chosen folder and named with your project prefix. The map and camera images aren't moved or modified."
+        why="The three files this tool produces are stored in your chosen folder and named with your project prefix. The map and camera images aren't moved or modified."
       />
 
       <form class="form" @submit.prevent>
