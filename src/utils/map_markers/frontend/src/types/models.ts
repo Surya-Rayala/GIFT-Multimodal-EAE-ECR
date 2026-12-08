@@ -5,20 +5,22 @@ import type { Unit } from '@/utils/units';
 
 export type { Ref, Vec2 } from '@/utils/geometry';
 
-/** A marker set as the sidecar reads and writes it (see marker_files.py). */
+/** A marker set as the sidecar reads and writes it (see marker_files.py).
+ * Each length is in its own ``unit`` (feet for ft); ``unit`` at the top is
+ * the one new lengths start in. */
 export interface ProjectFile {
   name: string;
   map: string;
   map_size: [number, number] | null;
   unit: Unit;
   stretched: boolean;
-  walls: Array<{ id: number; a: Vec2; b: Vec2; length: number | null }>;
+  walls: Array<{ id: number; a: Vec2; b: Vec2; length: number | null; unit: Unit }>;
   markers: Array<{
     id: number;
     x: number;
     y: number;
     guess: Vec2;
-    measurements: Array<{ ref: Ref; distance: number; side?: 1 | -1 }>;
+    measurements: Array<{ ref: Ref; distance: number; unit: Unit; side?: 1 | -1 }>;
   }>;
   legacy?: boolean;
 }

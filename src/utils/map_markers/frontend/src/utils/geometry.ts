@@ -1,7 +1,8 @@
 // Geometry for Map Markers: the map scale, the marker solve, and snapping.
 //
-// Everything is solved in real units (ft, m, ...), not map pixels:
-//   real = (x / sx, y / sy)        sx, sy = map pixels per unit
+// Everything is solved in real lengths, in metres (units.ts converts what is
+// typed), not map pixels:
+//   real = (x / sx, y / sy)        sx, sy = map pixels per metre
 // The scale comes from the walls whose real length is known. Normally the map
 // has one scale (sx = sy); a stretched map can have one across and one down.
 //
@@ -36,18 +37,18 @@ export interface Wall {
   id: number;
   a: Vec2; // map pixels
   b: Vec2;
-  /** Real length, or null when not known (the wall still works to measure from). */
+  /** Real length in metres, or null when not known (the wall still works to measure from). */
   length: number | null;
 }
 
 export interface Scale {
-  sx: number; // map pixels per unit, across
-  sy: number; // map pixels per unit, down
+  sx: number; // map pixels per metre, across
+  sy: number; // map pixels per metre, down
 }
 
 export interface WallCheck {
   id: number;
-  /** The wall's length on the map, in units, at the fitted scale. */
+  /** The wall's length on the map, in metres, at the fitted scale. */
   mapLength: number;
   /** mapLength / length - 1 (0 = agrees exactly). */
   error: number;
@@ -60,7 +61,7 @@ export interface ScaleFit {
   problem: string;
 }
 
-/** Wall length in units at a scale. */
+/** Wall length in metres at a scale. */
 export function realLength(a: Vec2, b: Vec2, s: Scale): number {
   return Math.hypot((b[0] - a[0]) / s.sx, (b[1] - a[1]) / s.sy);
 }
@@ -142,7 +143,7 @@ export type Ref =
 
 export interface Measurement {
   ref: Ref;
-  distance: number; // units, >= 0
+  distance: number; // metres, >= 0
   /** For a wall: the side of the wall the marker is on (see sideOf). */
   side: 1 | -1;
 }
@@ -163,7 +164,7 @@ export function wallEnd(w: Wall, end: 'a' | 'b'): Vec2 {
   return end === 'a' ? w.a : w.b;
 }
 
-/** A measurement as the solver sees it, in real units. */
+/** A measurement as the solver sees it, in metres. */
 type Constraint =
   | { kind: 'line'; a: Vec2; n: Vec2; d: number } // n: unit normal toward the marker's side
   | { kind: 'point'; q: Vec2; d: number };
@@ -174,11 +175,11 @@ export interface Solve {
   p: Vec2;
   /** Placed by hand: no measurements. */
   byHand: boolean;
-  /** Per measurement (in order): measured minus fitted distance, units. */
+  /** Per measurement (in order): measured minus fitted distance, metres. */
   residuals: number[];
-  /** Largest |residual|, units. */
+  /** Largest |residual|, metres. */
   worst: number;
-  /** Residual above which the measurements disagree, units. */
+  /** Residual above which the measurements disagree, metres. */
   tolerance: number;
   /** How squarely the measurements cross, degrees (90 = best; small = weak). */
   angle: number;
@@ -254,7 +255,7 @@ function crossingAngle(rows: Vec2[]): number {
   return (Math.acos(Math.min(1, (1 - ratio) / (1 + ratio))) * 180) / Math.PI;
 }
 
-/** Least squares from the guess (Levenberg-Marquardt), real units. */
+/** Least squares from the guess (Levenberg-Marquardt), in metres. */
 function leastSquares(G: Vec2, cs: Constraint[]): Vec2 {
   let P: Vec2 = [G[0], G[1]];
   let cost = residualsAt(P, cs).reduce((s, r) => s + r * r, 0);

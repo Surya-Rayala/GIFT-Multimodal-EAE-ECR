@@ -190,7 +190,7 @@ python -m src.utils.map_markers --project-dir input
 
 ### Workflow
 
-1) **Setup** — **New marker set** with the clean map (the floor plan without markers), or **Open saved** to change one. Choose the unit you measured in (ft, in, m, cm).
+1) **Setup** — **New marker set** with the clean map (the floor plan without markers), or **Open saved** to change one. Choose the unit you measured in (ft-in, m, cm or mm): new lengths start in it.
 
 2) **Walls** — click one end of a wall, then the other; clicks snap to the map's corners and lines. Type the real length of the walls you know: they set the map scale. With two or more lengths, each wall shows how far its map length is from the typed one (a big difference means a typo or the wrong wall). Trace every wall a marker was measured from, with or without a length. Tick **The map is stretched** if the plan is scaled differently across and down (needs lengths of walls in both directions).
 
@@ -216,7 +216,22 @@ python -m src.utils.map_markers --project-dir input
 - A wall that **ends before the marker** still works: the distance is to its line, extended (drawn dashed).
 - A **corner** or an **earlier marker** works too: the distance is then the straight line to that point.
 - Each wall's **side** is the side you clicked, so markers in a corridor, another room or outside work. ⇅ on a row flips it.
-- Type lengths as read off the tape: `12' 6"`, `12ft 6in`, `6 1/2"`, `3.2m`, `320cm`, `1m 20cm`. A plain number is in the set's unit. Changing the unit converts every length; the markers don't move.
+
+### Units
+
+Each length has its own unit box (**ft-in**, **m**, **cm**, **mm**), so walls and markers measured in different units mix freely.
+
+- Type a length as read off the tape or laser. Units in the text win; a plain number is in the box's unit.
+
+  | Typed | Shows as |
+  |---|---|
+  | `12' 6"`, `12'6"`, `12' 6`, `12 ft 6 in`, `12.5 ft`, `150"` | `12' 6"` (ft-in) |
+  | `12'-6 1/2"`, `6 1/2"`, `1/4"`, `4 yd` | feet and inches, to 1/16" |
+  | `3.2 m`, `320 cm`, `3200 mm`, `1 m 20 cm` | in the unit typed first |
+
+- Feet, inches and yards all become **feet and inches**: inches past 12 carry into feet, and decimal feet become inches.
+- New lengths start in the unit used last (walls and markers separately).
+- Switching a unit box only changes how that length is shown; the length and the markers stay put. **Show every length in ...** (Setup) switches them all at once.
 
 ### Files
 
@@ -226,7 +241,7 @@ Saved in the chosen folder, named after the set:
 |---|---|
 | `<name>_markers.png` | The map with the markers drawn (numbered unless turned off). Choose it as the **map to pick points on** in the Config Builder. |
 | `<name>_markers.txt` | One marker per line: `x, y` in map pixels. |
-| `<name>_markers.json` | The walls, lengths and measurements, to reopen and edit. The map path is relative when the map is in the same folder. |
+| `<name>_markers.json` | The walls, lengths and measurements, each length with its unit, to reopen and edit. The map path is relative when the map is in the same folder. |
 
 Projects from the former Scaled Point Viewer (`*_scaler_project.json`) open too: each point's two walls become its two measurements. Choose the map yourself (those projects did not record it).
 

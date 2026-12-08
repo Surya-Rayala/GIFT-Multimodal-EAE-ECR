@@ -5,7 +5,7 @@
         title="Place each marker from its measurements"
         :steps="[
           'Click the map near a marker. The two nearest walls become A and B.',
-          'Type its distance to each wall: straight out from the wall, at a right angle (the dashed lines).',
+          'Type its distance to each wall: straight out from the wall, at a right angle (the dashed lines). Type it as read (2\' 6&quot;, 0.76 m); the box beside it is its unit.',
           'Wrong wall? Click its letter, then the wall, corner or marker it was measured from. Add C to check.',
           'Enter adds the marker. Click a marker to change it.',
         ]"
@@ -37,10 +37,12 @@
               spellcheck="false"
               :value="r.text"
               :placeholder="r.ref?.kind === 'wall' ? 'out from wall' : 'straight line'"
+              :title="store.rowParse[i]?.error || `Type it as read: 2' 6&quot;, 0.76 m, 76 cm. A plain number is in ${UNIT_LABEL[r.unit]}.`"
               @input="store.patchRow(i, { text: ($event.target as HTMLInputElement).value })"
+              @blur="store.tidyRow(i)"
               @keydown.enter.prevent="onCommit"
             />
-            <span class="unit">{{ store.unit }}</span>
+            <UnitSelect :unit="r.unit" @change="(u) => store.setRowUnit(i, u)" />
             <button
               v-if="r.ref?.kind === 'wall'"
               class="icon plain"
@@ -119,21 +121,21 @@ import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
 
 import HelpCard from './HelpCard.vue';
 import MapCanvas, { type Shape } from './MapCanvas.vue';
+import UnitSelect from './UnitSelect.vue';
 import './pane.css';
 import { imageUrl } from '@/api/client';
-import { useMarkersStore } from '@/stores/markers';
+import { useMarkersStore, type MarkerEntry } from '@/stores/markers';
 import {
   dist,
   measurementEnd,
   toSegment,
   WEAK_ANGLE,
   wallEnd,
-  type Marker,
   type Ref,
   type Vec2,
 } from '@/utils/geometry';
 import { MARKER, MARKER_OPEN, PROBLEM, measureColor, measureLetter } from '@/utils/palette';
-import { formatLength, formatNumber } from '@/utils/units';
+import { formatLength, formatNumber, metresPer, UNIT_LABEL, type Unit } from '@/utils/units';
 
 const WALL_FAINT = '#94a3b8';
 
@@ -144,7 +146,7 @@ const pickMessage = ref('');
 const hoverAt = ref<{ p: Vec2; tol: number } | null>(null);
 
 const mapSrc = computed(() => (store.mapSize ? imageUrl(store.mapPath) : ''));
-const scaleBar = computed(() => (store.scale ? { pxPerUnit: store.scale.sx, unit: store.unit } : null));
+const scaleBar = computed(() => (store.scale ? { pxPerUnit: store.scale.sx * metresPer(store.unit), unit: store.unit } : null));
 
 // ----------------------------- labels ----------------------------------
 /** The walls meeting at a corner ref's point (just its own wall at a free end). */
@@ -175,9 +177,14 @@ function shortRef(r: Ref): string {
   return `M${store.markerNumber(r.id)}`;
 }
 
-function summary(m: Marker): string {
+function summary(m: MarkerEntry): string {
   if (!m.measurements.length) return 'by hand';
-  return m.measurements.map((x) => `${shortRef(x.ref)} ${formatNumber(x.distance)}`).join(' · ');
+  return m.measurements.map((x) => `${shortRef(x.ref)} ${formatLength(x.distance, x.unit)}`).join(' · ');
+}
+
+/** The unit to report a marker's disagreement in: its first measurement's. */
+function markerUnit(id: number): Unit {
+  return store.markers.find((m) => m.id === id)?.measurements[0]?.unit ?? store.unit;
 }
 
 function status(id: number): { text: string; cls: string; title: string } {
@@ -186,7 +193,7 @@ function status(id: number): { text: string; cls: string; title: string } {
   if (!s.ok) return { text: 'not placed', cls: 'bad', title: s.error };
   if (s.byHand) return { text: 'by hand', cls: 'none', title: 'No measurements: placed where it was clicked.' };
   if (s.worst > s.tolerance) {
-    return { text: 'check', cls: 'warn', title: `Its measurements disagree by up to ${formatLength(s.worst, store.unit)}.` };
+    return { text: 'check', cls: 'warn', title: `Its measurements disagree by up to ${formatLength(s.worst, markerUnit(id))}.` };
   }
   if (s.angle < WEAK_ANGLE) {
     return { text: 'weak', cls: 'warn', title: `Its measurements cross at only ${Math.round(s.angle)} degrees.` };
@@ -214,9 +221,10 @@ function residualText(i: number): string {
   const k = countedIndex.value.get(i);
   if (!s || !s.ok || k == null || store.draftMeasurements.length < 3) return '';
   const r = Math.abs(s.residuals[k]);
-  const off = formatLength(r, store.unit);
+  const u = store.rowParse[i].unit;
+  const off = formatLength(r, u);
   if (r > s.tolerance) return `off by ${off}: check this one`;
-  return off.startsWith('0 ') ? 'fits' : `fits (off by ${off})`;
+  return off === formatLength(0, u) ? 'fits' : `fits (off by ${off})`;
 }
 
 function residualClass(i: number): string {
@@ -240,7 +248,8 @@ const warning = computed(() => {
   const s = store.draftSolve;
   if (!s || !s.ok || s.byHand) return '';
   if (s.worst > s.tolerance) {
-    return `The measurements disagree by up to ${formatLength(s.worst, store.unit)}: the marker sits at the best fit. Check the one marked above.`;
+    const u = store.draftMeasurements[0]?.unit ?? store.unit;
+    return `The measurements disagree by up to ${formatLength(s.worst, u)}: the marker sits at the best fit. Check the one marked above.`;
   }
   if (s.angle < WEAK_ANGLE) {
     return `These measurements cross at only ${Math.round(s.angle)} degrees, so a small measuring error moves the marker a lot. Measure from a wall in another direction if you can.`;
@@ -443,7 +452,8 @@ const shapes = computed<Shape[]>(() => {
     } else {
       out.push({ kind: 'ring', p: end, color, r: 7, width: 2 });
     }
-    const text = r.text.trim() ? `${measureLetter(i)} ${r.text.trim()}` : `${measureLetter(i)} ?`;
+    const p = store.rowParse[i];
+    const text = `${measureLetter(i)} ${p?.value != null ? formatLength(p.value, p.unit) : '?'}`;
     out.push({ kind: 'line', a: from, b: end, color, width: 2, dash: [6, 4], label: text });
   });
   const number = dr.editingId != null ? String(store.markerNumber(dr.editingId)) : undefined;
@@ -472,10 +482,10 @@ onUnmounted(() => window.removeEventListener('keydown', onKey));
 .mline {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
 }
 .ref {
-  flex: 0 1 88px;
+  flex: 0 1 84px;
   min-width: 0;
   text-align: left;
   background: var(--color-bg-deep);
@@ -506,7 +516,6 @@ onUnmounted(() => window.removeEventListener('keydown', onKey));
 }
 .num:focus { outline: none; box-shadow: var(--focus-ring); }
 .num.bad { border-color: var(--color-danger-text); }
-.unit { color: var(--color-muted); font-size: 0.85em; min-width: 16px; }
 .rnote {
   margin: 0 0 0 30px;
   font-size: 0.8em;

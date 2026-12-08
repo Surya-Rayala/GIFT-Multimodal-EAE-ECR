@@ -22,13 +22,33 @@ import {
   type Vec2,
   type Wall,
 } from '@/utils/geometry';
-import { convert, lengthText, parseLength, type Unit } from '@/utils/units';
+import { fieldText, formatLength, fromUnit, parseLength, toUnit, type Parsed, type Unit } from '@/utils/units';
+
+// Lengths are kept in metres; each one also keeps the unit it is shown in.
+
+/** A wall and the unit its length is shown in. */
+export interface WallEntry extends Wall {
+  unit: Unit;
+}
+
+/** A measurement and the unit its distance is shown in. */
+export interface MeasurementEntry extends Measurement {
+  unit: Unit;
+}
+
+export interface MarkerEntry extends Marker {
+  measurements: MeasurementEntry[];
+}
 
 /** One measurement row of the marker being edited. */
 export interface Row {
   ref: Ref | null;
-  /** The distance as typed (any unit; see utils/units.ts). */
+  /** The distance as typed or shown (see utils/units.ts). */
   text: string;
+  /** The unit a plain number is in, and the unit box shows. */
+  unit: Unit;
+  /** The exact distance while ``text`` is untouched (the text is rounded). */
+  exact: number | null;
   side: 1 | -1;
 }
 
@@ -67,10 +87,14 @@ export const useMarkersStore = defineStore('markers', () => {
   // --- the set ---------------------------------------------------------
   const folder = ref<string>((import.meta.env.VITE_INITIAL_PROJECT_DIR as string | undefined) ?? '');
   const name = ref('');
+  /** The unit new lengths start in (Setup). */
   const unit = ref<Unit>('ft');
+  /** New walls and new measurements start in the unit used last for each. */
+  const wallUnit = ref<Unit>('ft');
+  const distanceUnit = ref<Unit>('ft');
   const stretched = ref(false);
-  const walls = ref<Wall[]>([]);
-  const markers = ref<Marker[]>([]);
+  const walls = ref<WallEntry[]>([]);
+  const markers = ref<MarkerEntry[]>([]);
   const numbered = ref(true);
   let wallSeq = 1;
   let markerSeq = 1;
@@ -110,16 +134,20 @@ export const useMarkersStore = defineStore('markers', () => {
     return new Set(markers.value.slice(0, Math.max(0, idx)).map((m) => m.id));
   });
 
-  const rowParse = computed(() => (draft.value?.rows ?? []).map((r) => parseLength(r.text, unit.value)));
+  const rowParse = computed<Parsed[]>(() =>
+    (draft.value?.rows ?? []).map((r) =>
+      r.exact != null ? { value: r.exact, unit: r.unit, error: '' } : parseLength(r.text, r.unit),
+    ),
+  );
 
   /** The rows that count: a reference and a valid distance. */
-  const draftMeasurements = computed<Measurement[]>(() => {
+  const draftMeasurements = computed<MeasurementEntry[]>(() => {
     const d = draft.value;
     if (!d) return [];
-    const out: Measurement[] = [];
+    const out: MeasurementEntry[] = [];
     d.rows.forEach((r, i) => {
-      const v = rowParse.value[i].value;
-      if (r.ref && v != null) out.push({ ref: r.ref, distance: v, side: r.side });
+      const p = rowParse.value[i];
+      if (r.ref && p.value != null) out.push({ ref: r.ref, distance: p.value, side: r.side, unit: p.unit });
     });
     return out;
   });
@@ -202,7 +230,7 @@ export const useMarkersStore = defineStore('markers', () => {
     }
     if (dist(p, wallStart.value) < 2) return null;
     const [a, b] = fitToMapLine(wallStart.value, p, mapLines.value);
-    const w: Wall = { id: wallSeq++, a, b, length: null };
+    const w: WallEntry = { id: wallSeq++, a, b, length: null, unit: wallUnit.value };
     walls.value = [...walls.value, w];
     wallStart.value = null;
     selectedWall.value = w.id;
@@ -226,8 +254,16 @@ export const useMarkersStore = defineStore('markers', () => {
     });
   }
 
-  function setWallLength(id: number, length: number | null): void {
-    walls.value = walls.value.map((w) => (w.id === id ? { ...w, length: length != null && length > 0 ? length : null } : w));
+  /** A typed length (metres) and the unit it was typed in. */
+  function setWallLength(id: number, length: number | null, u: Unit): void {
+    walls.value = walls.value.map((w) => (w.id === id ? { ...w, length: length != null && length > 0 ? length : null, unit: u } : w));
+    wallUnit.value = u;
+  }
+
+  /** Show a wall's length in another unit (the length stays the same). */
+  function setWallUnit(id: number, u: Unit): void {
+    walls.value = walls.value.map((w) => (w.id === id ? { ...w, unit: u } : w));
+    wallUnit.value = u;
   }
 
   /** Markers that measure from this wall (or its corners). */
@@ -253,10 +289,14 @@ export const useMarkersStore = defineStore('markers', () => {
   }
 
   // --- the open marker -------------------------------------------------
+  function newRow(refValue: Ref | null, side: 1 | -1): Row {
+    return { ref: refValue, text: '', unit: distanceUnit.value, exact: null, side };
+  }
+
   function rowsFor(p: Vec2): Row[] {
     const near = nearestWalls(walls.value, p);
-    const rows: Row[] = near.map((w) => ({ ref: { kind: 'wall', id: w.id }, text: '', side: sideOf(w, p) }));
-    while (rows.length < 2) rows.push({ ref: null, text: '', side: 1 });
+    const rows: Row[] = near.map((w) => newRow({ kind: 'wall', id: w.id }, sideOf(w, p)));
+    while (rows.length < 2) rows.push(newRow(null, 1));
     return rows;
   }
 
@@ -269,8 +309,10 @@ export const useMarkersStore = defineStore('markers', () => {
   function openMarker(id: number): void {
     const m = markers.value.find((x) => x.id === id);
     if (!m) return;
-    const rows: Row[] = m.measurements.map((x) => ({ ref: x.ref, text: lengthText(x.distance), side: x.side }));
-    if (!rows.length) rows.push({ ref: null, text: '', side: 1 }, { ref: null, text: '', side: 1 });
+    const rows: Row[] = m.measurements.map((x) => ({
+      ref: x.ref, text: fieldText(x.distance, x.unit), unit: x.unit, exact: x.distance, side: x.side,
+    }));
+    if (!rows.length) rows.push(newRow(null, 1), newRow(null, 1));
     draft.value = { editingId: id, guess: positions.value.get(id) ?? m.guess, rows, picking: null };
   }
 
@@ -282,9 +324,27 @@ export const useMarkersStore = defineStore('markers', () => {
     if (draft.value) draft.value = { ...draft.value, ...patch };
   }
 
+  /** Change a row; new text drops the exact value it showed. */
   function patchRow(i: number, patch: Partial<Row>): void {
     if (!draft.value) return;
-    patchDraft({ rows: draft.value.rows.map((r, k) => (k === i ? { ...r, ...patch } : r)) });
+    const reset = 'text' in patch && !('exact' in patch) ? { exact: null } : {};
+    patchDraft({ rows: draft.value.rows.map((r, k) => (k === i ? { ...r, ...reset, ...patch } : r)) });
+  }
+
+  /** Show a row's distance in another unit (the distance stays the same). */
+  function setRowUnit(i: number, u: Unit): void {
+    const v = rowParse.value[i]?.value;
+    patchRow(i, v != null ? { unit: u, text: fieldText(v, u), exact: v } : { unit: u });
+    distanceUnit.value = u;
+  }
+
+  /** After typing: show the distance in the unit it was typed in (30" -> 2' 6"). */
+  function tidyRow(i: number): void {
+    const r = draft.value?.rows[i];
+    const p = rowParse.value[i];
+    if (!r || r.exact != null || p == null || p.value == null || p.error) return;
+    patchRow(i, { text: fieldText(p.value, p.unit), unit: p.unit, exact: p.value });
+    distanceUnit.value = p.unit;
   }
 
   /** Move the rough spot. Untouched rows re-pick the nearest walls; walls
@@ -320,7 +380,7 @@ export const useMarkersStore = defineStore('markers', () => {
   function addRow(): void {
     const d = draft.value;
     if (!d) return;
-    patchDraft({ rows: [...d.rows, { ref: null, text: '', side: 1 }], picking: d.rows.length });
+    patchDraft({ rows: [...d.rows, newRow(null, 1)], picking: d.rows.length });
   }
 
   function removeRow(i: number): void {
@@ -333,7 +393,9 @@ export const useMarkersStore = defineStore('markers', () => {
     const d = draft.value;
     if (!d || (!byHand && draftBlocked.value)) return false;
     const s = draftSolve.value;
-    const marker: Marker = {
+    const last = draftMeasurements.value.at(-1);
+    if (!byHand && last) distanceUnit.value = last.unit;
+    const marker: MarkerEntry = {
       id: d.editingId ?? markerSeq++,
       guess: byHand ? d.guess : (s?.p ?? d.guess),
       measurements: byHand ? [] : draftMeasurements.value,
@@ -359,26 +421,33 @@ export const useMarkersStore = defineStore('markers', () => {
     if (draft.value?.editingId === id) draft.value = null;
   }
 
-  // --- unit ------------------------------------------------------------
-  /** Change the unit; every length and distance converts with it. */
-  function setUnit(next: Unit): void {
-    const prev = unit.value;
-    if (next === prev) return;
-    const k = convert(1, prev, next);
-    walls.value = walls.value.map((w) => ({ ...w, length: w.length == null ? null : w.length * k }));
-    markers.value = markers.value.map((m) => ({
-      ...m,
-      measurements: m.measurements.map((x) => ({ ...x, distance: x.distance * k })),
-    }));
+  // --- units ---------------------------------------------------------
+  /** The unit new lengths start in. Lengths already typed keep theirs. */
+  function setDefaultUnit(u: Unit): void {
+    unit.value = u;
+    wallUnit.value = u;
+    distanceUnit.value = u;
+  }
+
+  /** The units the typed lengths are shown in. */
+  const unitsInUse = computed(() => new Set<Unit>([
+    ...walls.value.filter((w) => w.length != null).map((w) => w.unit),
+    ...markers.value.flatMap((m) => m.measurements.map((x) => x.unit)),
+  ]));
+
+  /** Show every length in one unit (the lengths stay the same). */
+  function showAllIn(u: Unit): void {
+    walls.value = walls.value.map((w) => ({ ...w, unit: u }));
+    markers.value = markers.value.map((m) => ({ ...m, measurements: m.measurements.map((x) => ({ ...x, unit: u })) }));
     if (draft.value) {
       patchDraft({
-        rows: draft.value.rows.map((r) => {
-          const v = parseLength(r.text, prev).value;
-          return v == null ? r : { ...r, text: lengthText(v * k) };
+        rows: draft.value.rows.map((r, i) => {
+          const v = rowParse.value[i]?.value;
+          return v != null ? { ...r, unit: u, text: fieldText(v, u), exact: v } : { ...r, unit: u };
         }),
       });
     }
-    unit.value = next;
+    setDefaultUnit(u);
   }
 
   // --- files -----------------------------------------------------------
@@ -389,10 +458,15 @@ export const useMarkersStore = defineStore('markers', () => {
       map_size: mapSize.value,
       unit: unit.value,
       stretched: stretched.value,
-      walls: walls.value.map((w) => ({ id: w.id, a: w.a, b: w.b, length: w.length })),
+      walls: walls.value.map((w) => ({
+        id: w.id, a: w.a, b: w.b, length: w.length == null ? null : toUnit(w.length, w.unit), unit: w.unit,
+      })),
       markers: markers.value.map((m) => {
         const p = positions.value.get(m.id) ?? m.guess;
-        return { id: m.id, x: p[0], y: p[1], guess: m.guess, measurements: m.measurements };
+        const measurements = m.measurements.map((x) => ({
+          ref: x.ref, distance: toUnit(x.distance, x.unit), unit: x.unit, side: x.side,
+        }));
+        return { id: m.id, x: p[0], y: p[1], guess: m.guess, measurements };
       }),
     };
   }
@@ -427,14 +501,20 @@ export const useMarkersStore = defineStore('markers', () => {
     const opened = await api.openSet(path);
     const p = opened.project;
     clearAll();
-    unit.value = p.unit;
     stretched.value = p.stretched;
-    walls.value = p.walls.map((w) => ({ id: w.id, a: w.a, b: w.b, length: w.length }));
+    walls.value = p.walls.map((w) => ({
+      id: w.id, a: w.a, b: w.b, length: w.length == null ? null : fromUnit(w.length, w.unit), unit: w.unit,
+    }));
     markers.value = p.markers.map((m) => ({
       id: m.id,
       guess: m.guess,
-      measurements: m.measurements.map((x) => ({ ref: x.ref, distance: x.distance, side: x.side ?? 1 })),
+      measurements: m.measurements.map((x) => ({
+        ref: x.ref, distance: fromUnit(x.distance, x.unit), unit: x.unit, side: x.side ?? 1,
+      })),
     }));
+    unit.value = p.unit;
+    wallUnit.value = [...walls.value].reverse().find((w) => w.length != null)?.unit ?? p.unit;
+    distanceUnit.value = markers.value.flatMap((m) => m.measurements).at(-1)?.unit ?? p.unit;
     wallSeq = Math.max(0, ...walls.value.map((w) => w.id)) + 1;
     markerSeq = Math.max(0, ...markers.value.map((m) => m.id)) + 1;
     openedPath.value = opened.path;
@@ -482,7 +562,7 @@ export const useMarkersStore = defineStore('markers', () => {
       if (!s) continue;
       if (!s.ok) out.push({ id: m.id, text: `Marker ${n}: ${s.error}`, severe: true });
       else if (!s.byHand && s.worst > s.tolerance) {
-        out.push({ id: m.id, text: `Marker ${n}: its measurements disagree by up to ${s.worst.toFixed(2)} ${unit.value}.`, severe: false });
+        out.push({ id: m.id, text: `Marker ${n}: its measurements disagree by up to ${formatLength(s.worst, unit.value)}.`, severe: false });
       } else if (!s.byHand && s.angle < 20) {
         out.push({ id: m.id, text: `Marker ${n}: its measurements cross at only ${Math.round(s.angle)} degrees, so it is less certain.`, severe: false });
       }
@@ -494,15 +574,15 @@ export const useMarkersStore = defineStore('markers', () => {
     // map
     mapPath, mapSize, mapError, mapLines, linesState, linesNote, setMap,
     // set
-    folder, name, unit, stretched, walls, markers, numbered, openedPath, openNotes, dirty,
+    folder, name, unit, wallUnit, distanceUnit, unitsInUse, stretched, walls, markers, numbered, openedPath, openNotes, dirty,
     // derived
     scaleFit, scale, wallMap, solves, placed, positions, markerNumber, earlierIds, problems,
     // walls
-    wallStart, selectedWall, wallClick, cancelWall, moveWallEnd, refitWall, setWallLength, wallUsers, deleteWall,
+    wallStart, selectedWall, wallClick, cancelWall, moveWallEnd, refitWall, setWallLength, setWallUnit, wallUsers, deleteWall,
     // markers
     draft, rowParse, draftMeasurements, draftSolve, draftBlocked, startDraft, openMarker, cancelDraft,
-    patchRow, moveGuess, setRowRef, addRow, removeRow, commitDraft, markerUsers, deleteMarker, patchDraft,
-    // unit + files
-    setUnit, toProject, markSaved, newSet, openFile, plan, planError, refreshPlan, save,
+    patchRow, setRowUnit, tidyRow, moveGuess, setRowRef, addRow, removeRow, commitDraft, markerUsers, deleteMarker, patchDraft,
+    // units + files
+    setDefaultUnit, showAllIn, toProject, markSaved, newSet, openFile, plan, planError, refreshPlan, save,
   };
 });

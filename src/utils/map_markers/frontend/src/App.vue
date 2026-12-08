@@ -72,7 +72,7 @@ import { ApiError } from '@/api/client';
 import { useMarkersStore } from '@/stores/markers';
 import { useUIStore } from '@/stores/ui';
 import { STEPS, type StepKey } from '@/types/models';
-import { formatNumber } from '@/utils/units';
+import { formatNumber, metresPer } from '@/utils/units';
 
 const ui = useUIStore();
 const store = useMarkersStore();
@@ -115,7 +115,7 @@ const footerText = computed(() => {
     case 'walls': {
       const s = store.scale;
       const n = store.walls.length;
-      return s ? `${n} wall${n === 1 ? '' : 's'}; scale ${formatNumber(s.sx, 2)} px per ${store.unit}.` : '';
+      return s ? `${n} wall${n === 1 ? '' : 's'}; scale ${formatNumber(s.sx * metresPer(store.unit), 2)} px per ${store.unit}.` : '';
     }
     case 'markers': {
       const n = store.markers.length;

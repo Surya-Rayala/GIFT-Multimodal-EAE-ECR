@@ -7,8 +7,13 @@ measurements and saves them as three files named after the set, in one folder:
                           it in the Config Builder as the map to pick points on
     <name>_markers.txt    one marker per line, ``x, y`` in map pixels; line n
                           is marker n
-    <name>_markers.json   the editable set: the map, unit, walls, and each
+    <name>_markers.json   the editable set: the map, walls, and each
                           marker's measurements (reopens in Map Markers)
+
+Each wall length and distance is stored in the unit it is shown in, with that
+unit beside it: ``"length": 42.583333, "unit": "ft"`` (feet, shown as feet and
+inches), or ``m``, ``cm``, ``mm``. The top-level ``unit`` is the one new
+lengths start in.
 
 The Config Builder snaps map clicks to the markers of a ``*_markers.png``
 (see :func:`markers_for_map`). Projects saved by the former Scaled Point
@@ -26,7 +31,9 @@ from src.utils.room_files import resolve_source, source_path, write_text
 
 FORMAT = "gift-markers/1"
 SUFFIXES = {"image": "_markers.png", "points": "_markers.txt", "project": "_markers.json"}
-UNITS = ("ft", "in", "m", "cm")
+UNITS = ("ft", "m", "cm", "mm")
+# Units older files may use: (factor, unit) converts a value into UNITS.
+_OLD_UNITS = {"in": (1 / 12, "ft"), "yd": (3.0, "ft")}
 
 _NUM_RE = re.compile(r"[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?")
 
@@ -113,6 +120,14 @@ def _length(v: Any) -> Optional[float]:
     return f if f > 0 else None
 
 
+def _unit(v: Any, default: tuple) -> tuple:
+    """(factor, unit) for a stored unit name: the factor converts a value
+    into the unit. Missing or unknown names get ``default``."""
+    if v in UNITS:
+        return 1.0, v
+    return _OLD_UNITS.get(v, default)
+
+
 def _ref(v: Any) -> Optional[Dict[str, Any]]:
     if not isinstance(v, dict):
         return None
@@ -128,7 +143,7 @@ def _ref(v: Any) -> Optional[Dict[str, Any]]:
     return None
 
 
-def _measurement(v: Any) -> Optional[Dict[str, Any]]:
+def _measurement(v: Any, default_unit: tuple) -> Optional[Dict[str, Any]]:
     if not isinstance(v, dict):
         return None
     ref = _ref(v.get("ref"))
@@ -138,7 +153,8 @@ def _measurement(v: Any) -> Optional[Dict[str, Any]]:
         return None
     if ref is None or distance < 0:
         return None
-    out = {"ref": ref, "distance": distance}
+    k, unit = _unit(v.get("unit"), default_unit)
+    out = {"ref": ref, "distance": distance * k, "unit": unit}
     if ref["kind"] == "wall":
         out["side"] = -1 if v.get("side") == -1 else 1
     return out
@@ -147,7 +163,7 @@ def _measurement(v: Any) -> Optional[Dict[str, Any]]:
 def normalize(data: Dict[str, Any], folder: str) -> Dict[str, Any]:
     """A project read from ``folder``, with every field present and typed and
     the map path made absolute."""
-    unit = data.get("unit") if data.get("unit") in UNITS else "ft"
+    default_unit = _unit(data.get("unit"), (1.0, "ft"))
     walls = []
     for w in data.get("walls") or []:
         a, b = _point(w.get("a")), _point(w.get("b"))
@@ -157,14 +173,16 @@ def normalize(data: Dict[str, Any], folder: str) -> Dict[str, Any]:
             wid = int(w.get("id"))
         except (TypeError, ValueError):
             continue
-        walls.append({"id": wid, "a": a, "b": b, "length": _length(w.get("length"))})
+        k, unit = _unit(w.get("unit"), default_unit)
+        length = _length(w.get("length"))
+        walls.append({"id": wid, "a": a, "b": b, "length": None if length is None else length * k, "unit": unit})
     markers = []
     for m in data.get("markers") or []:
         try:
             mid, x, y = int(m.get("id")), float(m.get("x")), float(m.get("y"))
         except (TypeError, ValueError):
             continue
-        measurements = [mm for mm in map(_measurement, m.get("measurements") or []) if mm]
+        measurements = [mm for mm in (_measurement(x, default_unit) for x in m.get("measurements") or []) if mm]
         markers.append({"id": mid, "x": x, "y": y,
                         "guess": _point(m.get("guess")) or [x, y],
                         "measurements": measurements})
@@ -174,7 +192,7 @@ def normalize(data: Dict[str, Any], folder: str) -> Dict[str, Any]:
         "name": safe_name(str(data.get("name") or "")),
         "map": resolve_source(data.get("map"), folder),
         "map_size": [int(size[0]), int(size[1])] if isinstance(size, (list, tuple)) and len(size) == 2 else None,
-        "unit": unit,
+        "unit": default_unit[1],
         "stretched": bool(data.get("stretched")),
         "walls": walls,
         "markers": markers,

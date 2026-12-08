@@ -6,7 +6,7 @@
         :steps="[
           'New: choose the clean map (the floor plan without markers).',
           'Or open a saved marker set (*_markers.json) to change it. Projects from the old Scaled Point Viewer open too.',
-          'Choose the unit you measured in.',
+          'Choose the unit you measured in. Lengths in other units can still be typed in any field.',
         ]"
         why="Map Markers places the room's floor markers on the map from tape measurements. The marked map it saves is the map to pick points on in the Config Builder, where clicks snap to the markers."
       />
@@ -58,15 +58,20 @@
               :key="u"
               type="button"
               :class="{ active: store.unit === u }"
-              @click="store.setUnit(u)"
+              @click="store.setDefaultUnit(u)"
             >
-              {{ u }}
+              {{ UNIT_LABEL[u] }}
             </button>
           </div>
           <p class="help">
-            Every length shows in this unit. You can still type any unit in a field (12' 6", 3.2 m, 320 cm);
-            it converts. Changing it converts everything already typed.
+            New lengths start in this unit. Each length has its own unit box, so walls and markers measured in
+            different units mix freely; new ones start in the unit used last. Type lengths as read off the tape:
+            12' 6", 12' 6 1/2", 150" (shown as 12' 6"), 12.5 ft, 3.2 m, 320 cm, 3200 mm. A plain number is in the
+            field's unit.
           </p>
+          <button v-if="mixed" class="show-all" type="button" @click="store.showAllIn(store.unit)">
+            Show every length in {{ UNIT_LABEL[store.unit] }}
+          </button>
         </div>
       </form>
     </div>
@@ -81,7 +86,7 @@ import PathField from './PathField.vue';
 import { imageUrl, message } from '@/api/client';
 import { useMarkersStore } from '@/stores/markers';
 import { useUIStore } from '@/stores/ui';
-import { UNITS } from '@/utils/units';
+import { UNIT_LABEL, UNITS } from '@/utils/units';
 
 const IMAGE_EXTS = ['png', 'jpg', 'jpeg', 'bmp', 'tif', 'tiff', 'webp'];
 
@@ -89,6 +94,9 @@ const store = useMarkersStore();
 const ui = useUIStore();
 
 const mode = ref<'new' | 'open'>(store.openedPath ? 'open' : 'new');
+
+/** Some typed lengths show in another unit than the one chosen here. */
+const mixed = computed(() => [...store.unitsInUse].some((u) => u !== store.unit));
 const openPath = ref(store.openedPath);
 const openError = ref('');
 
@@ -237,4 +245,15 @@ async function onMap(path: string): Promise<void> {
   max-height: 260px;
   object-fit: contain;
 }
+.show-all {
+  justify-self: start;
+  background: var(--color-bg-deep);
+  color: var(--color-text);
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  padding: 5px 12px;
+  font-size: 0.85em;
+  cursor: pointer;
+}
+.show-all:hover { border-color: var(--color-accent); }
 </style>

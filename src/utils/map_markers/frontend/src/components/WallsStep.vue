@@ -5,7 +5,7 @@
         title="Trace the walls you measured from"
         :steps="[
           'Click one end of a wall, then the other. Clicks snap to the map\'s corners and lines (blue ring).',
-          'Type the real length of the walls you know. They set the map scale; long walls give the best scale.',
+          'Type the real length of the walls you know, as read off the tape: 42\' 7&quot;, 12.98 m, 1298 cm. They set the map scale; long walls give the best scale.',
           'Drag a wall\'s end to adjust it. Esc cancels a wall you started.',
         ]"
         why="Markers are measured from these walls, so trace every wall a marker was measured from. A wall without a known length still works to measure from; only the lengths you type set the scale."
@@ -44,9 +44,10 @@
             <LengthField
               :ref="(el) => setField(w.id, el)"
               :value="w.length"
-              :unit="store.unit"
+              :unit="w.unit"
               placeholder="length?"
-              @update="(v) => store.setWallLength(w.id, v)"
+              @update="(v, u) => store.setWallLength(w.id, v, u)"
+              @unit="(u) => store.setWallUnit(w.id, u)"
               @click.stop="store.selectedWall = w.id"
             />
             <span class="badge" :class="check(w).cls" :title="check(w).title">{{ check(w).text }}</span>
@@ -86,10 +87,10 @@ import LengthField from './LengthField.vue';
 import MapCanvas, { type Shape } from './MapCanvas.vue';
 import './pane.css';
 import { imageUrl } from '@/api/client';
-import { LENGTH_WARN, useMarkersStore } from '@/stores/markers';
-import { realLength, snap, type Snap, type Vec2, type Wall } from '@/utils/geometry';
+import { LENGTH_WARN, useMarkersStore, type WallEntry } from '@/stores/markers';
+import { realLength, snap, type Snap, type Vec2 } from '@/utils/geometry';
 import { DRAFT, MAP_LINE, SNAP, WALL, WALL_SELECTED } from '@/utils/palette';
-import { formatLength, formatNumber } from '@/utils/units';
+import { formatLength, formatNumber, metresPer } from '@/utils/units';
 
 const store = useMarkersStore();
 
@@ -108,12 +109,13 @@ const scaleText = computed(() => {
   const s = store.scale;
   if (!s) return '';
   const u = store.unit;
+  const k = metresPer(u);
   return store.stretched
-    ? `${formatNumber(s.sx, 3)} px per ${u} across, ${formatNumber(s.sy, 3)} down`
-    : `${formatNumber(s.sx, 3)} px per ${u}`;
+    ? `${formatNumber(s.sx * k, 3)} px per ${u} across, ${formatNumber(s.sy * k, 3)} down`
+    : `${formatNumber(s.sx * k, 3)} px per ${u}`;
 });
 
-const scaleBar = computed(() => (store.scale ? { pxPerUnit: store.scale.sx, unit: store.unit } : null));
+const scaleBar = computed(() => (store.scale ? { pxPerUnit: store.scale.sx * metresPer(store.unit), unit: store.unit } : null));
 
 const hint = computed(() => {
   if (store.linesState === 'loading') return "Finding the map's lines...";
@@ -121,12 +123,12 @@ const hint = computed(() => {
   return 'Click a wall end to start a wall.';
 });
 
-function check(w: Wall): { text: string; cls: string; title: string } {
+function check(w: WallEntry): { text: string; cls: string; title: string } {
   const s = store.scale;
   if (!s) return { text: 'no scale yet', cls: 'none', title: '' };
   const onMap = realLength(w.a, w.b, s);
   if (w.length == null) {
-    return { text: `map ${formatLength(onMap, store.unit)}`, cls: 'none', title: 'Its length on the map at this scale.' };
+    return { text: `map ${formatLength(onMap, w.unit)}`, cls: 'none', title: 'Its length on the map at this scale.' };
   }
   const c = store.scaleFit.checks.find((x) => x.id === w.id);
   if (!c) return { text: '', cls: 'none', title: '' };
@@ -135,7 +137,7 @@ function check(w: Wall): { text: string; cls: string; title: string } {
   return {
     text: `${pct >= 0 ? '+' : ''}${pct.toFixed(1)}%`,
     cls: Math.abs(c.error) > LENGTH_WARN ? 'warn' : 'ok',
-    title: `On the map ${formatLength(c.mapLength, store.unit)} at this scale; typed ${formatLength(w.length, store.unit)}. `
+    title: `On the map ${formatLength(c.mapLength, w.unit)} at this scale; typed ${formatLength(w.length, w.unit)}. `
       + 'A big difference means a typo, or the wrong wall.',
   };
 }
@@ -152,7 +154,7 @@ const shapes = computed<Shape[]>(() => {
   for (const [a, b] of store.mapLines.lines) out.push({ kind: 'line', a, b, color: MAP_LINE, width: 1 });
   for (const w of store.walls) {
     const sel = w.id === store.selectedWall;
-    const label = w.length != null ? `W${w.id} · ${formatLength(w.length, store.unit)}` : `W${w.id}`;
+    const label = w.length != null ? `W${w.id} · ${formatLength(w.length, w.unit)}` : `W${w.id}`;
     out.push({ kind: 'line', a: w.a, b: w.b, color: sel ? WALL_SELECTED : WALL, width: sel ? 4 : 3, label });
     out.push({ kind: 'dot', p: w.a, color: sel ? WALL_SELECTED : WALL, r: 3.5 });
     out.push({ kind: 'dot', p: w.b, color: sel ? WALL_SELECTED : WALL, r: 3.5 });
