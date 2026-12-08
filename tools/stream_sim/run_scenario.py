@@ -15,6 +15,12 @@ Example (GIFT-like: libx264 + AAC re-encode, MPEG-TS over UDP)::
 Sender segments (``--segments``, JSON) allow restarts / discontinuities::
 
     [{"ss": 0, "t": 15, "encode": "..."}, {"pause": 0.3}, {"ss": 15.3, "encode": "..."}]
+
+Instructor presses (``--press``, seconds after the sender started) replace
+the default "start right away"; ``end`` is GIFT ending the session::
+
+    --press "12:start:alice,14:start:bob,38:stop:alice,42:stop:bob"
+    --press "5:end"
 """
 
 from __future__ import annotations
@@ -27,6 +33,7 @@ import os
 import shlex
 import subprocess
 import sys
+import threading
 import time
 import xml.etree.ElementTree as ET
 
@@ -34,6 +41,7 @@ REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, REPO)
 
 from src.utils.paths import PATH_ANCHORS, resolve_config_path  # noqa: E402
+from tools.stream_sim.instructor import connect, press  # noqa: E402
 
 NS = "{http://ltsc.ieee.org/xsd/LOM}"
 
@@ -110,6 +118,45 @@ def wait_until_listening(port: int, timeout: float = 120.0) -> bool:
     return False
 
 
+def parse_presses(spec: str) -> list:
+    """``"12:start:alice,42:stop:alice,50:end"`` -> [(12.0, "start", "alice"), ...]."""
+    out = []
+    for item in filter(None, (x.strip() for x in spec.split(","))):
+        parts = item.split(":")
+        sec, action = float(parts[0]), parts[1].strip().lower()
+        who = parts[2].strip() if len(parts) > 2 else ""
+        if action not in ("start", "stop", "end"):
+            raise ValueError(f"bad press {item!r}")
+        out.append((sec, action, who))
+    return sorted(out)
+
+
+def run_presses(port: int, presses: list, t0_event: threading.Event, t0: list, log: list) -> None:
+    """Send the presses at their times (seconds after the sender started)."""
+    proxy = connect(port)
+    deadline = time.monotonic() + 600
+    while time.monotonic() < deadline:          # the session must be armed first
+        try:
+            if proxy.session_status().get("state") == "waiting":
+                break
+        except OSError:
+            pass
+        time.sleep(0.2)
+    t0_event.wait()
+    for sec, action, who in presses:
+        delay = t0[0] + sec - time.monotonic()
+        if delay > 0:
+            time.sleep(delay)
+        sent = time.monotonic() - t0[0]
+        try:
+            reply = press(proxy, action, who)
+        except Exception as exc:  # noqa: BLE001 - recorded in the summary
+            reply = {"error": str(exc)}
+        log.append({"at_sec": round(sent, 3), "action": action, "instructor_id": who,
+                    "effect": reply.get("effect"), "state": reply.get("state"),
+                    "accepted": reply.get("accepted")})
+
+
 def read_scores(run_dir: str) -> dict:
     out = {}
     for p in glob.glob(os.path.join(run_dir, "*_Metrics.csv")):
@@ -137,6 +184,11 @@ def main() -> None:
     ap.add_argument("--config", default="{}", help="JSON config overrides")
     ap.add_argument("--title", default=None)
     ap.add_argument("--timeout", type=float, default=900.0)
+    ap.add_argument("--press", default="",
+                    help="instructor presses 'sec:start|stop:id,...' or 'sec:end' "
+                         "(default: the analysis starts right away)")
+    ap.add_argument("--control-port", type=int, default=8765,
+                    help="EAE instructor control port (with --press)")
     args = ap.parse_args()
 
     sdir = os.path.abspath(os.path.join(args.out, args.name))
@@ -152,9 +204,19 @@ def main() -> None:
     env = dict(os.environ)
     env["PATH"] = os.path.dirname(sys.executable) + os.pathsep + env.get("PATH", "")
 
+    presses = parse_presses(args.press) if args.press else []
+    press_log: list = []
+    t0_event, t0 = threading.Event(), [0.0]
+    press_thread = None
+    if presses:
+        press_thread = threading.Thread(target=run_presses, daemon=True,
+                                        args=(args.control_port, presses, t0_event, t0, press_log))
+        press_thread.start()
+
     def start_eae():
+        extra = ["--control-port", str(args.control_port)] if presses else []
         return subprocess.Popen(
-            [sys.executable, os.path.join(REPO, "run_engine_local.py"), vmeta, "-o", run_dir, "-v"],
+            [sys.executable, os.path.join(REPO, "run_engine_local.py"), vmeta, "-o", run_dir, "-v", *extra],
             cwd=REPO, env=env, stdout=open(os.path.join(sdir, "eae.log"), "w"), stderr=subprocess.STDOUT,
         )
 
@@ -179,6 +241,8 @@ def main() -> None:
     sender_log = open(os.path.join(sdir, "sender.log"), "w")
     sender_events = []
     t_sender = time.monotonic()
+    t0[0] = t_sender
+    t0_event.set()
     for i, seg in enumerate(segments):
         if "pause" in seg:
             time.sleep(float(seg["pause"]))
@@ -200,6 +264,8 @@ def main() -> None:
         eae.kill()
         rc = "timeout"
     wall = time.monotonic() - t_start
+    if press_thread is not None:
+        press_thread.join(timeout=5)
     if proxy is not None:
         try:
             proxy.wait(timeout=15)
@@ -214,6 +280,10 @@ def main() -> None:
     for p in glob.glob(os.path.join(run_dir, "*_DrillWindow.json")):
         with open(p) as fh:
             dw = json.load(fh)
+    session_control = None
+    for p in glob.glob(os.path.join(run_dir, "*_Analysis.json")):
+        with open(p) as fh:
+            session_control = json.load(fh).get("session_control")
     proxy_stats = {}
     if os.path.isfile(os.path.join(sdir, "proxy_stats.json")):
         with open(os.path.join(sdir, "proxy_stats.json")) as fh:
@@ -225,9 +295,13 @@ def main() -> None:
         "sender_events": sender_events,
         "scores": read_scores(run_dir),
         "drill_window": {k: dw.get(k) for k in ("start_frame", "end_frame", "start_time_sec",
-                                                 "end_time_sec", "end_uncertain", "decision_reason")},
+                                                 "end_time_sec", "end_uncertain", "decision_reason",
+                                                 "end_source", "reference_instructor")},
+        "presses_sent": press_log,
+        "session_control": session_control,
         "stream": {k: report.get(k) for k in ("stop_reason", "frame_rate", "processed_frames",
                                                "processed_duration_sec", "wait_for_first_data_sec",
+                                               "waited_for_start_sec", "preroll_bytes",
                                                "recorder_issues")},
         "video": {k: (report.get("video") or {}).get(k) for k in (
             "codec", "fps_source", "metadata_fps", "measured_fps", "source_size", "frame_size",

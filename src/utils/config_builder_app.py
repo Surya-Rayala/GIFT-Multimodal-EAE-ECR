@@ -112,11 +112,31 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "asr_backend": "parakeet",
     "asr_stream_chunk_sec": 8.0,
     "asr_stream_confirm_sec": 3.0,
+    "asr_stream_max_buffer_sec": 60.0,
+    # live-stream input (advanced defaults; see STREAMING.md)
+    "stream_max_wait_sec": 14400.0,
+    "stream_preroll_sec": 10.0,
+    "stream_connect_timeout_sec": 120.0,
+    "stream_idle_timeout_sec": 15.0,
+    "stream_max_after_drill_end_sec": 120.0,
+    "stream_max_after_entry_sec": 600.0,
+    "stream_max_duration_sec": 3600.0,
+    "stream_keep_capture": True,
     # drill window auto-detection (advanced defaults)
     "drill_window_enabled": True,
     "drill_window_required_words": "room,clear",
-    "stop_at_drill_end": True,
 }
+
+# Live-stream rows of the Advanced tab: (key, min, max, step).
+STREAM_SPIN_ROWS = [
+    ("stream_max_wait_sec", 1.0, 86400.0, 60.0),
+    ("stream_preroll_sec", 0.0, 120.0, 1.0),
+    ("stream_connect_timeout_sec", 1.0, 3600.0, 5.0),
+    ("stream_idle_timeout_sec", 1.0, 600.0, 1.0),
+    ("stream_max_after_drill_end_sec", 0.0, 3600.0, 10.0),
+    ("stream_max_after_entry_sec", 1.0, 7200.0, 10.0),
+    ("stream_max_duration_sec", 1.0, 86400.0, 60.0),
+]
 
 COMMENTS: Dict[str, str] = {
     "POD": "Designated areas/points used for POD assignment + capture analysis and POD map videos.",
@@ -169,15 +189,23 @@ COMMENTS: Dict[str, str] = {
     # audio + transcription
     "preserve_audio": "When true, camera-view annotated videos keep the original audio track (muxed via ffmpeg). Map-view videos remain silent. Harmless if the source has no audio.",
     "enable_transcription": "When true (default), NeMo Parakeet-TDT transcribes the drill audio and saves a _Transcription.json sidecar with word-level timestamps. The first run downloads the Parakeet checkpoint (~2.4 GB) to the HuggingFace cache; subsequent runs reuse it.",
-    "streaming_transcription": "When true (default), transcription streams in parallel with the frame loop and stops the moment the drill end is confirmed — the live-stream-shaped path. Set false for static-video testing on memory-constrained machines (e.g. laptops): ALL audio work (one ffmpeg extraction, optional denoise, one transcription pass) runs BEFORE the vision loop and the ASR model is released first, avoiding peak-load contention; the drill end is then decided instantly from the stored transcript (batch latest-passing rule) once the first entry is detected.",
+    "streaming_transcription": "When true (default), transcription runs in parallel with the frame loop from the first entry: the drill end is known as soon as 'room clear' is confirmed, and transcription continues to the end of processing — the live-stream path. Set false for static-video testing on memory-constrained machines (e.g. laptops): ALL audio work (one ffmpeg extraction, optional denoise, one transcription pass) runs BEFORE the vision loop and the ASR model is released first, avoiding peak-load contention; the drill end is then decided instantly from the stored transcript (same first-call rule) once the first entry is detected. Ignored for live streams.",
     "transcription_device": "Compute device for the Parakeet ASR: cpu (default), cuda, or mps. cpu keeps the ASR fully parallel with the MPS pose loop (recommended); mps is ~15x faster per pass but shares the GPU with pose. Falls back to cpu when the requested device is unavailable.",
     "enable_denoise": "When true, runs Facebook Denoiser (dns48 model, streaming DemucsStreamer) on the audio before ASR as an optional speech-enhancement pass. Improves ASR accuracy on noisy field audio. Only the transcription consumes the denoised audio — saved annotated videos always keep the original track. First use downloads a ~128 MB checkpoint to ~/.cache/torch/hub/checkpoints/.",
     "denoise_device": "Compute device for FB Denoiser. cpu or cuda only — Demucs's internal conv1d exceeds the MPS 65536-output-channel kernel limit; if mps is set the denoiser auto-falls-back to cpu with a warning. Independent of transcription_device. Ignored when enable_denoise is false.",
     "drill_window_enabled": "When true, enables auto-detection of drill start (first tracker entry crossing) and drill end (first confirmed transcript segment containing every word in drill_window_required_words). All metrics, artifact videos, and audio are trimmed to the detected window; transcription streams forward from the entry and stops once the end is confirmed. Default true.",
-    "stop_at_drill_end": "When true (default), transcription runs in a background thread as soon as the first entry is detected; the frame loop stops as soon as the located drill-end frame is reached, skipping post-drill footage (faster, and prevents post-drill track fragments from being mistaken for entrants). If no drill end can be identified (no matching transcript segment), processing continues to the video end unchanged. Requires drill_window_enabled and enable_transcription; ignored otherwise. Set false to always process the full video.",
     "asr_backend": "Speech-to-text engine (NeMo Parakeet-TDT). Transcription is forward-chunked/streaming: it stops as soon as the 'room clear' phrase is confirmed (stream-compatible, no wasted tail, robust to a mid-conversation cut).",
     "asr_stream_chunk_sec": "Streaming ASR: seconds of audio added per forward chunk before re-checking for the drill-end phrase (default 8.0). Smaller = finer granularity, more transcription passes.",
-    "asr_stream_confirm_sec": "Streaming ASR: shorter chunk (default 3.0s) read once a tentative 'room clear' appears, to confirm it via a second consecutive pass (LocalAgreement) while minimizing how far past the end we transcribe.",
+    "asr_stream_confirm_sec": "Streaming ASR: shorter chunk (default 3.0s) read once a tentative 'room clear' appears, to confirm it via a second consecutive pass (LocalAgreement) as soon as possible.",
+    "asr_stream_max_buffer_sec": "Streaming ASR: most audio (seconds, default 60) re-transcribed per pass. Older, finished speech is kept as final text, so long sessions cost the same per pass as short ones.",
+    "stream_max_wait_sec": "Live streams: how long the EAE waits, armed, for the first instructor start press (default 14400 = 4 h). Nothing is analyzed while it waits; the session is cancelled if nobody presses start.",
+    "stream_preroll_sec": "Live streams: seconds of video kept from BEFORE the first start press (default 10), so an entry right at the press is not missed. Held in memory while waiting.",
+    "stream_connect_timeout_sec": "Live streams: after the start press, how long to wait for the stream's video to arrive before giving up (default 120).",
+    "stream_idle_timeout_sec": "Live streams: no data for this long means the stream has ended (default 15). Shorter outages are kept as real gaps on the timeline.",
+    "stream_max_after_drill_end_sec": "Live streams: if nobody presses stop, processing ends this long after the 'room clear' call (default 120). Lets the instructor move the drill end later in the Analysis Viewer.",
+    "stream_max_after_entry_sec": "Live streams: if no 'room clear' is heard and nobody presses stop, processing ends this long after the first entry (default 600).",
+    "stream_max_duration_sec": "Live streams: hard cap on the analyzed stream time (default 3600 = 1 h).",
+    "stream_keep_capture": "Live streams: keep the raw received stream ({base}_StreamCapture.ts) next to the results (default true). Useful to re-run or inspect a session.",
     "drill_window_required_words": "Comma-separated list of words that must all appear in a transcript segment for it to qualify as the drill-end callout. Order doesn't matter, fillers between are fine, and matching is lowercase + punctuation-stripped. Default 'room,clear'.",
 
     # UI-only
@@ -1400,6 +1428,21 @@ class ConfigBuilderWindow(QMainWindow):
         self.adv_widgets["drill_window_required_words"] = drill_words
         self._add_adv_row("drill_window_required_words", drill_words)
 
+        # --- Live stream (GIFT instructor start/stop; see STREAMING.md) ---
+        stream_hdr = QLabel("Live stream")
+        stream_hdr.setStyleSheet("font-weight: 600; margin-top: 8px;")
+        self.adv_form.addRow(stream_hdr)
+        for key, mn, mx, step in STREAM_SPIN_ROWS:
+            self.adv_widgets[key] = self._adv_dspin_row(key, mn, mx, step)
+
+        chk_capture = QCheckBox("Keep the received stream next to the results")
+        chk_capture.stateChanged.connect(
+            lambda s: self._set_adv_value("stream_keep_capture", bool(s == Qt.Checked))
+        )
+        chk_capture.clicked.connect(lambda: self.show_description("stream_keep_capture"))
+        self.adv_widgets["stream_keep_capture"] = chk_capture
+        self._add_adv_row("stream_keep_capture", chk_capture)
+
         desc_group = QGroupBox("Description")
         v = QVBoxLayout(desc_group)
         self.adv_desc = QTextEdit()
@@ -1553,7 +1596,8 @@ class ConfigBuilderWindow(QMainWindow):
                 else:
                     le.setText(str(v))
 
-        for k in ("box_conf_threshold", "pose_conf_threshold", "boundary_pad_pct", "frame_rate"):
+        for k in ("box_conf_threshold", "pose_conf_threshold", "boundary_pad_pct", "frame_rate",
+                  *(row[0] for row in STREAM_SPIN_ROWS)):
             sp = self.adv_widgets.get(k + "_spin")
             if isinstance(sp, QDoubleSpinBox):
                 sp.blockSignals(True)
@@ -1587,9 +1631,9 @@ class ConfigBuilderWindow(QMainWindow):
                 sp.setValue(int(gkm.get(name, DEFAULT_CONFIG["gaze_keypoint_map"][name])))
                 sp.blockSignals(False)
 
-        # --- Audio & Transcription ---
+        # --- Audio & Transcription, live stream ---
         for key in ("preserve_audio", "enable_transcription",
-                    "streaming_transcription", "enable_denoise"):
+                    "streaming_transcription", "enable_denoise", "stream_keep_capture"):
             chk = self.adv_widgets.get(key)
             if isinstance(chk, QCheckBox):
                 chk.blockSignals(True)

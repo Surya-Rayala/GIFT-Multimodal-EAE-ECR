@@ -2,9 +2,11 @@
 
 When the instructor moves the drill END, every window-dependent result must
 follow. This module rebuilds a ``MetricContext`` purely from the run's cached
-artifacts (TrackerOutput / PositionCache / OrientationCache + the room
-config) and runs the REAL metric classes over it — the same code paths the
-engine used live, so there is no duplicated scoring math:
+artifacts (TrackerOutput / PositionCache, plus the frames processed after the
+engine's drill end, and the room config) cut at the new end, and runs the
+REAL metric classes over it — the same code paths the engine used live, so
+there is no duplicated scoring math. The scores equal those of a run that
+stopped processing at the new end:
 
 - the four entry metrics re-run (STAY_ALONG_WALL with its drill_start=1
   special case, emitting fresh excursion flags for the new window);
@@ -13,17 +15,13 @@ engine used live, so there is no duplicated scoring math:
 - automatic POD detection re-runs bounded by the new end (via
   ``src.orientation.auto_pod_from_caches``).
 
-No video and no pose model are touched; artifact videos keep their original
-trims (they are baked files) — only scores, flags, items, and the
-drill_window block change.
+No video and no pose model are touched; the artifact videos already run to
+the last processed frame — only scores, flags, items, and the drill_window
+block change.
 """
 from __future__ import annotations
 
-import json
-import os
-from typing import Any, Dict, List, Optional
-
-from src.metrics._shared import pick_latest
+from typing import Any, Dict, List
 
 
 def _build_context(run_folder: str, drill_start: int, drill_end: int):
@@ -31,16 +29,11 @@ def _build_context(run_folder: str, drill_start: int, drill_end: int):
     from src.metrics.context import MetricContext
     from src.orientation import load_run_pod_inputs
 
-    inputs = load_run_pod_inputs(run_folder)
+    inputs = load_run_pod_inputs(run_folder, end_frame=drill_end)
     config = inputs["config"]
     config = dict(config)  # shallow copy — we inject runtime keys
     config["frame_rate"] = inputs["fps"]
-
-    tracker_path = pick_latest(run_folder, "*_TrackerOutput.json")
-    if not tracker_path:
-        raise ValueError("No *_TrackerOutput.json in run folder")
-    with open(tracker_path) as f:
-        tracker_output = json.load(f)
+    tracker_output = inputs["tracker_output"]
 
     bbox_details: Dict[tuple, tuple] = {}
     keypoint_details: Dict[tuple, Any] = {}
@@ -63,7 +56,7 @@ def _build_context(run_folder: str, drill_start: int, drill_end: int):
         keypoint_details=keypoint_details,
         inroom_ids=sorted(inputs["inroom"]),
         drill_start_frame=int(drill_start),
-        drill_end_frame=int(drill_end),
+        drill_end_frame=min(int(drill_end), int(inputs["total"])),
         pixel_mapper=mapper,
     )
     return ctx, config, inputs
@@ -108,7 +101,7 @@ def recompute_entry_metrics(run_folder: str, drill_start: int,
         "wall_per_entrant": list(getattr(wall_metric, "_per_entrant_summary", []) or []),
         "config": config,
         "fps": inputs["fps"],
-        "total": inputs["total"],
+        "last_frame": inputs["last_frame"],
     }
 
 
@@ -145,18 +138,13 @@ def apply_drill_end_to_payload(data: Dict[str, Any], run_folder: str,
     result = recompute_entry_metrics(run_folder, drill_start, end_frame)
     fps = float(result["fps"] or 30.0)
 
-    # The engine stops processing shortly after the detected drill end
-    # (stop_at_drill_end), so pose/tracking/audio caches do not extend beyond
-    # the last processed frame. An end beyond that cannot be scored — clamp
-    # it and tell the instructor how to actually extend the analysis.
-    data_end = int(result["total"])
+    # Recorded videos are processed to their end and streams until the
+    # instructors stopped them; nothing exists past the last processed frame.
+    data_end = int(result["last_frame"])
     if end_frame > data_end:
         notices.append(
             f"The requested drill end (frame {end_frame}) is beyond the last "
-            f"processed frame ({data_end}) — the engine stops shortly after the "
-            "detected drill end, so no pose/tracking data exists past that point. "
-            f"The end was clamped to frame {data_end}. To analyze further into the "
-            "video, re-run the engine with stop_at_drill_end disabled."
+            f"processed frame ({data_end}); the end was set to frame {data_end}."
         )
         end_frame = data_end
 
@@ -167,6 +155,7 @@ def apply_drill_end_to_payload(data: Dict[str, Any], run_folder: str,
     dw["end_uncertain"] = False
     dw["decision_reason"] = "instructor_override"
     dw["source"] = "instructor"
+    dw["end_source"] = "instructor"
     data["drill_window"] = dw
 
     # --- entry metric scores ------------------------------------------------

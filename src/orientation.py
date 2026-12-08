@@ -793,12 +793,31 @@ def load_orientation_cache(run_folder: str, total: int) -> Dict[int, dict]:
     return per_track
 
 
-def load_run_pod_inputs(run_folder: str) -> dict:
-    """Everything the cache-based POD paths need, loaded from a run folder.
-    Raises ValueError on missing prerequisites."""
+def _read_positions(path: str):
     import pandas as pd
 
-    from src.metrics._shared import load_inroom_ids, pick_latest, select_entry_tracks, team_size
+    df = pd.read_csv(path, header=None, names=["frame", "id", "x", "y"],
+                     comment="#", skipinitialspace=True)
+    return df.apply(pd.to_numeric, errors="coerce").dropna()
+
+
+def load_run_pod_inputs(run_folder: str, end_frame: Optional[int] = None) -> dict:
+    """Everything the cache-based POD paths need, loaded from a run folder.
+    Raises ValueError on missing prerequisites.
+
+    Without ``end_frame`` this is the run as scored: the caches end at the
+    engine's drill end. With ``end_frame`` (an instructor-moved drill end) the
+    frames processed after the engine's end are added and everything is cut
+    at ``end_frame`` and recomputed from the cut data (in-room IDs, team,
+    orientation), exactly as a run that stopped at that frame would see it.
+    ``last_frame`` is the last processed frame either way.
+    """
+    import pandas as pd
+
+    from src.metrics._shared import (
+        after_drill_end_path, inroom_ids_from, load_inroom_ids, load_tracker_output,
+        pick_latest, select_entry_tracks, team_size, tracker_output_until,
+    )
     from src.utils.config import load_config, load_vmeta
     from src.utils.run_info import load_run_info
     from src.utils.run_metadata import resolve_fps_from_metadata
@@ -817,28 +836,43 @@ def load_run_pod_inputs(run_folder: str) -> dict:
     pos_path = pick_latest(run_folder, "*_PositionCache.txt")
     if not pos_path:
         raise ValueError("No *_PositionCache.txt in run folder")
-    df = pd.read_csv(pos_path, header=None, names=["frame", "id", "x", "y"],
-                     comment="#", skipinitialspace=True)
-    df = df.apply(pd.to_numeric, errors="coerce").dropna()
-    total = int(df["frame"].max())
+    df = _read_positions(pos_path)
+    tail_path = after_drill_end_path(pos_path)
+    if end_frame is not None and os.path.isfile(tail_path):
+        df = pd.concat([df, _read_positions(tail_path)], ignore_index=True)
+    last_frame = int(df["frame"].max())
+    total = last_frame if end_frame is None else max(1, min(int(end_frame), last_frame))
     tracks: Dict[int, list] = {}
     for row in df.itertuples(index=False):
+        if int(row.frame) > total:
+            continue
         traj = tracks.setdefault(int(row.id), [None] * total)
         traj[int(row.frame) - 1] = (float(row.x), float(row.y))
 
-    inroom = load_inroom_ids(run_folder)
+    tracker_output = None
+    if end_frame is None:
+        inroom = load_inroom_ids(run_folder)
+        orient = load_orientation_cache(run_folder, total)
+    else:
+        from libs.Track.processing.utils import load_pixel_mapper
+
+        tracker_output = tracker_output_until(
+            load_tracker_output(run_folder, include_after_end=True), total)
+        inroom = inroom_ids_from(tracker_output)
+        orient = compute_orientation_series(
+            tracker_output, load_pixel_mapper(config["point_mapping_path"]), fps)
     team = select_entry_tracks(tracks, inroom_ids=inroom, num_tracks=team_size(config))
-    orient = load_orientation_cache(run_folder, total)
     return {"config": config, "cfg_file": cfg_file, "room_poly": room_poly,
-            "fps": fps, "total": total, "tracks": tracks, "inroom": inroom,
-            "team": team, "orient": orient}
+            "fps": fps, "total": total, "last_frame": last_frame, "tracks": tracks,
+            "inroom": inroom, "team": team, "orient": orient,
+            "tracker_output": tracker_output}
 
 
 def auto_pod_from_caches(run_folder: str, drill_start: int, drill_end: int,
                          sector_angle: Optional[float] = None) -> dict:
     """Re-run automatic POD detection purely from run-folder caches with an
     arbitrary drill window (used when the instructor moves the drill end)."""
-    inputs = load_run_pod_inputs(run_folder)
+    inputs = load_run_pod_inputs(run_folder, end_frame=drill_end)
     config, fps, total = inputs["config"], inputs["fps"], inputs["total"]
     team, orient, room_poly = inputs["team"], inputs["orient"], inputs["room_poly"]
 
@@ -898,11 +932,13 @@ def auto_pod_from_caches(run_folder: str, drill_start: int, drill_end: int,
 
 
 def recompute_pod_for_run(run_folder: str, pod_frame: int,
-                          sector_angle: Optional[float] = None) -> dict:
+                          sector_angle: Optional[float] = None,
+                          drill_end: Optional[int] = None) -> dict:
     """Instructor-adjustment path: recompute POD members/sectors/scores at an
     arbitrary frame purely from run-folder caches (OrientationCache +
-    PositionCache + TrackerOutput roles) — no video, no pose model."""
-    inputs = load_run_pod_inputs(run_folder)
+    PositionCache + TrackerOutput roles) — no video, no pose model.
+    ``drill_end`` is an instructor-moved drill end (None: the engine's)."""
+    inputs = load_run_pod_inputs(run_folder, end_frame=drill_end)
     config, fps, total = inputs["config"], inputs["fps"], inputs["total"]
     team, orient, room_poly = inputs["team"], inputs["orient"], inputs["room_poly"]
 

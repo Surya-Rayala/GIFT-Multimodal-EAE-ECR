@@ -1,9 +1,11 @@
 # Speech Transcription & Drill-End Detection
 
 The pipeline detects the **drill end** from the audio ("first room is clear")
-and trims all metrics and artifacts to `[drill_start, drill_end]`. Drill
-*start* comes from the tracker (first entry crossing); drill *end* comes from
-speech transcription.
+and computes every metric over `[drill_start, drill_end]`. Drill *start* comes
+from the tracker (first entry crossing); drill *end* comes from speech
+transcription. Processing and the artifact videos go on past the drill end (a
+recorded video to its end, a live stream until the last instructor stop), so
+the instructor can move the end either way in the Analysis Viewer.
 
 ## ASR engine — NeMo Parakeet-TDT
 
@@ -18,17 +20,23 @@ first run.
 fine) and `numpy>=2`; it pins `transformers~=4.57`. The env caps
 `setuptools<81` so `pkg_resources` (used by `libs/Track`) stays available.
 
-## Streaming, forward-only, stop-at-confirmed-end
+## Streaming, forward-only, to the end of processing
 
 Transcription is **stream-compatible**: it never seeks to end-of-file and never
 loads the whole clip. The speech models (Parakeet, and the denoiser if enabled)
-load before the frame loop starts, so loading never stalls the drill. As soon as
-the tracker confirms the first entry, a background worker
-(`src/utils/drill_stream.py`) reads the audio in forward chunks from an
-`AudioChunkSource` (`src/utils/audio_stream.py`), grows a buffer, and
-re-transcribes it each step. It **stops ~one confirmation chunk past the drill
-end** rather than transcribing the whole tail. If `stop_at_drill_end` (default),
-the video frame loop also stops at the located end frame.
+load before the frame loop starts (for a live stream, while it waits for the
+start press), so loading never stalls the drill. As soon as the tracker confirms
+the first entry, a background worker (`src/utils/drill_stream.py`) reads the
+audio in forward chunks from an `AudioChunkSource` (`src/utils/audio_stream.py`),
+grows a buffer, and re-transcribes it each step.
+
+- The moment the call is confirmed, the drill end is reported to the frame loop.
+- The worker keeps transcribing to the end of the audio, so the transcript covers
+  everything processed and later calls are available as alternative ends.
+- A pass never re-transcribes more than `asr_stream_max_buffer_sec` (60 s) of
+  audio. Finished segments that end at least one chunk before the buffer end are
+  kept as final and their audio is dropped. Long sessions therefore cost the same
+  per pass as short ones.
 
 **Drill-end rule** (`DrillEndDetector` in `src/utils/drill_window.py`):
 - The call is the **first** transcript segment in which every required word
@@ -39,13 +47,18 @@ the video frame loop also stops at the located end frame.
 - The drill ends at the **word that completes the call**, plus the grace tail. Word
   timestamps are used because they stay put, while segment boundaries follow the ASR's
   punctuation, which can merge the call with seconds of later speech.
-- Trimmed drill clips therefore end 0.5 s after "clear", which can be mid-sentence.
+- The drill end therefore sits 0.5 s after "clear", which can be mid-sentence.
 - Segments without word timing fall back to the segment end.
-- The same rule serves the offline `compute_drill_window`.
+- The same rule serves the offline `compute_drill_window` and the prepass
+  (`streaming_transcription: false`).
+- Every later call is stored in `DrillWindow.candidates` with the drill end it
+  would give (`end_frame`). The Analysis Viewer offers them as alternative ends.
 
-**Cut-robustness:** if the audio ends (or a live conversation is cut) before a
-confirmed "room clear", the detector reports `end_uncertain` and the pipeline
-runs to the last available frame — never crashes.
+**No call heard:** if the audio ends (or a live conversation is cut) before a
+confirmed "room clear", the detector reports `end_uncertain`. A recorded video
+then ends at its last frame. A live stream ends at the reference instructor's
+stop press (the instructor who pressed start first; changeable in the viewer).
+Neither case crashes.
 
 **Live stream input** (the vmeta location is a `udp://…` / `rtsp://…` URL; see
 [STREAMING.md](STREAMING.md)): the audio comes from the stream instead of an
@@ -76,14 +89,14 @@ audio through — the pipeline never breaks.
 | Key | Default | Meaning |
 |---|---|---|
 | `enable_transcription` | true | Run ASR + drill-end detection |
-| `streaming_transcription` | true | `true` = stream ASR in parallel with the frame loop (live-stream path, stops at the confirmed end). `false` = static-video prepass: extract + denoise + transcribe the whole audio BEFORE the vision loop and release the ASR model first — for testing on memory-constrained machines; the drill end is then decided from the stored transcript (batch latest-passing rule) at first entry |
-| `drill_window_enabled` | true | Auto-detect drill start/end and trim to it |
-| `stop_at_drill_end` | true | Stop the frame loop at the located end |
+| `streaming_transcription` | true | `true` = stream ASR in parallel with the frame loop (the live-stream path). `false` = static-video prepass: extract + denoise + transcribe the whole audio BEFORE the vision loop and release the ASR model first — for testing on memory-constrained machines; the drill end is then decided from the stored transcript (same first-call rule) at first entry. Ignored for live streams |
+| `drill_window_enabled` | true | Auto-detect the drill start/end and compute the metrics over it |
 | `asr_backend` | `parakeet` | ASR engine |
 | `transcription_device` | `cpu` | NeMo device: `cpu`, `cuda`, or `mps` (`mps` verified ~15× faster per pass on Apple Silicon; default stays `cpu`) |
 | `transcription_preroll_sec` | 5.0 | Audio context before the drill start |
 | `asr_stream_chunk_sec` | 8.0 | Forward chunk size per pass |
 | `asr_stream_confirm_sec` | 3.0 | Shorter chunk to confirm a tentative end |
+| `asr_stream_max_buffer_sec` | 60.0 | Most audio re-transcribed per pass (older finished speech is kept as final) |
 | `drill_window_required_words` | `room,clear` | Phrase that marks the drill end |
 | `drill_window_min_align_score` | 0.4 | Lenient word-confidence gate |
 | `drill_window_grace_tail_sec` | 0.5 | Padding after the word that completes the call |
@@ -95,5 +108,7 @@ audio through — the pipeline never breaks.
 `{schema_version, source_video_basename, language, model, aligned,
 audio_window, denoise, segments:[{id, start, end, text, words:[{word, start,
 end, score}]}]}`. `{basename}_DrillWindow.json` — the resolved window, the
-matched segment, and `end_anchor` (the word that ended the drill, with its
-times). `{basename}_denoised.wav` when denoise is on.
+matched segment, `end_anchor` (the word that ended the drill, with its
+times), `candidates` (every call heard, with the `end_frame` each would give),
+`end_source` (`speech`, `instructor_stop` or `last_frame`) and, for live
+streams, `reference_instructor`. `{basename}_denoised.wav` when denoise is on.

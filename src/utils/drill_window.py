@@ -15,17 +15,19 @@ on only the actual drill segment rather than the full source video.
                  Segment boundaries follow the ASR's punctuation, which
                  changes with tiny audio differences (it can merge the call
                  with seconds of later chatter); word times do not.
+                 The first call ends the drill; later calls are kept as
+                 alternatives the instructor can pick in the viewer.
                  A small mean-alignment-confidence gate filters out
                  obvious cross-room ghosts; if the gate eliminates every
-                 candidate we fall back to the latest qualifying segment
+                 candidate we fall back to the first qualifying segment
                  regardless of score.
 
 Design choices:
 * No new ML model. The ASR already ships segment/word-level timestamps
   (and, when available, a per-word ``score``); that's all we need.
 * No diarization. We can't know which speaker is the leader, so it
-  wouldn't actually disambiguate. Instead the word-presence rule plus
-  "pick the latest qualifier" handles teammate exclamations.
+  wouldn't actually disambiguate. The word-presence rule (every required
+  word in one segment) keeps short teammate exclamations out.
 * If no entry is detected we never even check the audio — without the
   entrance gate there's nothing to clear.
 * All frame indices are absolute (1-indexed) and tied to the original
@@ -70,6 +72,10 @@ class DrillWindow:
     # The word that completed the clearance call: {"word", "start_sec",
     # "end_sec"}; ``word`` is None when the segment had no word timing.
     end_anchor: Optional[Dict[str, Any]] = None
+    # What the end rests on: "speech" (the call), "instructor_stop" (no call:
+    # the reference instructor's stop press) or "last_frame".
+    end_source: Optional[str] = None
+    reference_instructor: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -193,29 +199,41 @@ def _qualifying_candidates(
     return out
 
 
+def clearance_calls(
+    segments: List[Dict[str, Any]],
+    drill_start_sec: float,
+    config: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
+    """Every clearance call in ``segments`` after the drill start, in time
+    order (summaries as stored in ``DrillWindow.candidates``)."""
+    required = _parse_required_words((config or {}).get("drill_window_required_words"))
+    return [_candidate_summary(c, required)
+            for c in _qualifying_candidates(segments, drill_start_sec, set(required))]
+
+
+def call_end_frame(call_end_sec: float, *, fps: float, grace_tail: float,
+                   drill_start_frame: int, total_frames: int) -> int:
+    """The drill end a clearance call completing at ``call_end_sec`` gives."""
+    end_frame = int(round((float(call_end_sec) + max(0.0, grace_tail)) * fps))
+    return max(int(drill_start_frame), min(int(total_frames), end_frame))
+
+
 def _select_candidate(
     candidates: List[Tuple[Dict[str, Any], Dict[str, Any]]],
     min_score: float,
-    *,
-    prefer: str = "latest",
 ) -> tuple:
-    """Apply the soft mean-align-score gate and choose one candidate.
+    """Apply the soft mean-align-score gate and choose the first candidate:
+    the drill ends the first time the room is called clear; later calls are
+    only alternatives. Returns ``(chosen, reason)``.
 
-    ``prefer="latest"`` (batch) keeps the last qualifier; ``prefer="first"``
-    (streaming) keeps the earliest — the drill ends the first time the room
-    is called clear, not the last teammate echo. Returns ``(chosen, reason)``.
     The gate is lenient: a ``None`` mean score (no per-word scores — e.g. the
     Parakeet path) still passes, so word-presence remains the primary rule.
     """
     scored = [(c, _mean_align_score(c[0].get("words"))) for c in candidates]
     passing = [c for (c, s) in scored if s is None or s >= min_score]
     if passing:
-        chosen = passing[0] if prefer == "first" else passing[-1]
-        reason = "selected_%s_passing_score_gate" % prefer
-    else:
-        chosen = candidates[0] if prefer == "first" else candidates[-1]
-        reason = "selected_%s_below_score_gate" % prefer
-    return chosen, reason
+        return passing[0], "selected_first_passing_score_gate"
+    return candidates[0], "selected_first_below_score_gate"
 
 
 def _window_from_candidate(
@@ -231,9 +249,8 @@ def _window_from_candidate(
     required: List[str],
 ) -> DrillWindow:
     seg, call = chosen
-    end_sec = call["end_sec"] + max(0.0, grace_tail)
-    end_frame = int(round(end_sec * fps))
-    end_frame = max(drill_start_frame, min(total_frames, end_frame))
+    end_frame = call_end_frame(call["end_sec"], fps=fps, grace_tail=grace_tail,
+                               drill_start_frame=drill_start_frame, total_frames=total_frames)
     return DrillWindow(
         start_frame=drill_start_frame,
         end_frame=end_frame,
@@ -325,8 +342,8 @@ def compute_drill_window(
             end_time_sec=total_frames / fps if fps > 0 else None,
         )
 
-    # ---- Soft ghost gate + latest-passing selection (batch semantics) -----
-    chosen, reason = _select_candidate(candidates, min_score, prefer="latest")
+    # ---- Soft ghost gate + first-passing selection --------------------------
+    chosen, reason = _select_candidate(candidates, min_score)
     return _window_from_candidate(
         chosen,
         reason=reason,
@@ -353,8 +370,8 @@ class DrillEndDetector:
     grace tail, frame math) so streaming and batch never diverge.
 
     If the stream ends without a confirmed fire, :meth:`finalize` applies the
-    batch "latest-passing" rule over everything accumulated (or reports
-    ``end_uncertain`` when nothing qualified) — matching the legacy fallback.
+    batch rule (first passing call) over everything accumulated, or reports
+    ``end_uncertain`` when nothing qualified.
     """
 
     def __init__(
@@ -410,11 +427,11 @@ class DrillEndDetector:
         if not confirmed:
             return None
         # Earliest confirmed qualifier that also passes the (lenient) gate.
-        chosen, reason = _select_candidate(confirmed, self.min_score, prefer="first")
+        chosen, reason = _select_candidate(confirmed, self.min_score)
         return self._build(chosen, reason.replace("selected_", "streaming_confirmed_"))
 
     def finalize(self) -> DrillWindow:
-        """Stream ended without a confirmed fire — batch fallback over all."""
+        """Stream ended without a confirmed fire — batch rule over all."""
         candidates = _qualifying_candidates(
             self._segments, self.drill_start_sec, self.required_set
         )
@@ -429,7 +446,7 @@ class DrillEndDetector:
                 start_time_sec=self.drill_start_sec,
                 end_time_sec=self.total_frames / self.fps if self.fps > 0 else None,
             )
-        chosen, reason = _select_candidate(candidates, self.min_score, prefer="latest")
+        chosen, reason = _select_candidate(candidates, self.min_score)
         return self._build(chosen, reason)
 
     def _build(self, chosen: Tuple[Dict[str, Any], Dict[str, Any]], reason: str) -> DrillWindow:

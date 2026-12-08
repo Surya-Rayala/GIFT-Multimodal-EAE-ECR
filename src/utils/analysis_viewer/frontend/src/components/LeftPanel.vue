@@ -49,6 +49,8 @@
           <MetricTogglePanel />
         </section>
 
+        <InstructorPanel />
+
         <section>
           <h4>Flags</h4>
           <p v-if="session.mutationError" class="mutation-error">
@@ -74,7 +76,7 @@
               <template v-if="adjustActionFor(f)">
                 <button
                   class="flag-adjust"
-                  :class="{ 'drill-kind': f.type === 'drill_end' }"
+                  :class="{ 'drill-kind': f.type === 'drill_end' || f.type === 'drill_end_candidate' }"
                   :title="adjustActionFor(f)!.title"
                   :disabled="ui.podAdjustActive || session.mutating"
                   @click.stop="adjustActionFor(f)!.run()"
@@ -150,6 +152,7 @@ import { useSessionStore } from '@/stores/session';
 import { usePlaybackStore } from '@/stores/playback';
 import { useUIStore } from '@/stores/ui';
 import CompareSetupPanel from './CompareSetupPanel.vue';
+import InstructorPanel from './InstructorPanel.vue';
 import MetricTogglePanel from './MetricTogglePanel.vue';
 
 const session = useSessionStore();
@@ -230,7 +233,9 @@ function onFlagClick(flagId: string, frame: number | null): void {
 // --- flag swatches -----------------------------------------------------------
 
 function swatchColor(f: FlagRecord): string {
-  if (f.type === 'drill_start' || f.type === 'drill_end') return '#86efac';
+  if (f.type === 'drill_start' || f.type === 'drill_end' || f.type === 'drill_end_candidate') {
+    return '#86efac';
+  }
   // The POD establishment mark is session-level (metric_id null) but keeps
   // the POD purple so it reads with the timeline diamonds.
   if (f.type === 'pod_establishment') return '#c084fc';
@@ -291,6 +296,14 @@ function adjustActionFor(f: FlagRecord): AdjustAction | null {
         session.session?.overrides?.pod_frame_override != null
           ? () => void session.adjustPodFrame(null)
           : undefined,
+    };
+  }
+  if (f.type === 'drill_end_candidate' && f.frame != null) {
+    const frame = f.frame;
+    return {
+      label: 'Use as end',
+      title: 'Make this call the drill end (window-dependent metrics recompute)',
+      run: () => void session.adjustDrillEnd(frame),
     };
   }
   if (f.type === 'drill_end') {

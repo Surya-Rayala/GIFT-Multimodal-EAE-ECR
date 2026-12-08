@@ -35,6 +35,68 @@ def pick_latest(folder: str, pattern: Union[str, Iterable[str]]) -> Optional[str
     return matches[0]
 
 
+# ---------------------------------------------------------------------------
+# Frames the metrics see
+#
+# Processing continues past the detected drill end (so an instructor can move
+# the end later), but every score uses frames 1..drill_end only: exactly what a
+# run that stopped at the drill end would see. The run-folder caches the
+# metrics read (TrackerOutput, PositionCache, GazeCache, ...) therefore end at
+# the drill end, and the frames after it are saved separately as
+# ``{base}_TrackerOutput_AfterDrillEnd.json`` and
+# ``{base}_PositionCache_AfterDrillEnd.txt`` for the viewer's end adjustment.
+# ---------------------------------------------------------------------------
+AFTER_DRILL_END = "_AfterDrillEnd"
+
+
+def tracker_output_until(tracker_output: List[dict], end_frame: int) -> List[dict]:
+    """Tracker frames 1..``end_frame``."""
+    end = int(end_frame)
+    return [e for e in tracker_output if int(e["frame"]) <= end]
+
+
+def tracks_until(tracks_by_id: dict, end_frame: int) -> dict:
+    """Trajectories cut after ``end_frame`` (index i holds frame i+1); tracks
+    with no position left are dropped."""
+    end = int(end_frame)
+    return {tid: traj[:end] for tid, traj in tracks_by_id.items()
+            if any(p is not None for p in traj[:end])}
+
+
+def after_drill_end_path(cache_path: str) -> str:
+    """``X_TrackerOutput.json`` -> ``X_TrackerOutput_AfterDrillEnd.json``."""
+    root, ext = os.path.splitext(cache_path)
+    return f"{root}{AFTER_DRILL_END}{ext}"
+
+
+def load_tracker_output(folder: str, *, include_after_end: bool = False) -> List[dict]:
+    """The run's ``*_TrackerOutput.json`` (frames up to the drill end), plus
+    the frames processed after the drill end when ``include_after_end``."""
+    path = pick_latest(folder, "*_TrackerOutput.json")
+    if path is None:
+        raise ValueError(f"No *_TrackerOutput.json in {folder}")
+    with open(path, "r") as f:
+        out = json.load(f)
+    tail = after_drill_end_path(path)
+    if include_after_end and os.path.isfile(tail):
+        with open(tail, "r") as f:
+            out = out + json.load(f)
+    return out
+
+
+def inroom_ids_from(tracker_output: List[dict]) -> Set[int]:
+    """In-room track IDs: ``identity_role == "inroom"`` or ``is_inroom``."""
+    inroom: Set[int] = set()
+    for frame_entry in tracker_output:
+        for obj in frame_entry.get("objects", []):
+            tid = obj.get("id")
+            if tid is None:
+                continue
+            if obj.get("identity_role") == "inroom" or obj.get("is_inroom", False):
+                inroom.add(int(tid))
+    return inroom
+
+
 def load_inroom_ids(folder: str) -> Set[int]:
     """Extract in-room track IDs from the latest ``*_TrackerOutput.json`` in ``folder``.
 
@@ -51,15 +113,7 @@ def load_inroom_ids(folder: str) -> Set[int]:
     except Exception:
         return set()
 
-    inroom: Set[int] = set()
-    for frame_entry in tracker_output:
-        for obj in frame_entry.get("objects", []):
-            tid = obj.get("id")
-            if tid is None:
-                continue
-            if obj.get("identity_role") == "inroom" or obj.get("is_inroom", False):
-                inroom.add(int(tid))
-    return inroom
+    return inroom_ids_from(tracker_output)
 
 
 def exponential_time_penalty(overrun: float, limit: float) -> float:

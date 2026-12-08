@@ -97,6 +97,28 @@ export function colorForTrackId(
   return TRACK_COLOR_PALETTE[idx];
 }
 
+// Live-stream instructors (press markers + the Instructors list): one colour
+// each, in the order they first pressed. Kept apart from the metric hues.
+const INSTRUCTOR_PALETTE: ReadonlyArray<string> = [
+  '#38bdf8', '#facc15', '#fb7185', '#4ade80', '#e879f9', '#fb923c',
+];
+
+export function instructorColor(index: number): string {
+  return INSTRUCTOR_PALETTE[((index % INSTRUCTOR_PALETTE.length) + INSTRUCTOR_PALETTE.length)
+    % INSTRUCTOR_PALETTE.length];
+}
+
+/** Instructor ids of a session in a stable order: who started (in order),
+ *  then anyone else who pressed. */
+export function instructorOrder(
+  startedBy: ReadonlyArray<string>,
+  presses: ReadonlyArray<{ instructor_id: string }>,
+): string[] {
+  const out = [...startedBy];
+  for (const p of presses) if (!out.includes(p.instructor_id)) out.push(p.instructor_id);
+  return out;
+}
+
 export function hexToInt(hex: string): number {
   return parseInt(hex.replace('#', ''), 16);
 }

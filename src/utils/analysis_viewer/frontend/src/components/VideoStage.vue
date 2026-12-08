@@ -138,7 +138,8 @@ const sessionPath = computed(() => session.session?.session_json_path ?? '');
 const frameRate = computed(() => session.session?.video.frame_rate ?? 60);
 const totalFrames = computed(() => session.session?.video.total_frames ?? 0);
 
-// In motion/gaze mode the artifact videos are trimmed to the drill window.
+// In motion/gaze mode the artifact videos start at the drill start and run to
+// the last processed frame (past the drill end, so a moved end can be shown).
 // Their internal time-zero corresponds to the original video's drill_start
 // frame. We translate between artifact-local and original-video coordinates
 // here so the rest of the app (timeline, scrubber, store) only ever deals
@@ -154,7 +155,7 @@ const playbackRange = computed(() => {
   }
   const dw = session.session?.drill_window;
   if (!dw) return { start: 0, end: Math.max(0, totalFrames.value - 1) };
-  return { start: dw.start_frame, end: dw.end_frame };
+  return { start: dw.start_frame, end: Math.max(dw.end_frame, totalFrames.value) };
 });
 
 // Aux's syncFrame prop is artifact-local (each aux video starts at its own

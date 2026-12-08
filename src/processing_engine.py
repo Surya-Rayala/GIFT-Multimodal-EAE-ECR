@@ -57,7 +57,9 @@ from src.helper_functions import (
 )
 
 from .metrics import *
-from .metrics._shared import load_door_axes
+from .metrics._shared import (
+    after_drill_end_path, load_door_axes, tracker_output_until, tracks_until,
+)
 from .metrics.context import MetricContext
 from .metrics.metric import AbstractMetric
 from .analysis import build_analysis_session
@@ -71,11 +73,14 @@ from .orientation import (
 from .utils.audio import attach_audio_in_place, has_audio_stream
 from .utils.config import load_config, load_vmeta
 from .utils.media_source import is_stream_url, redact_url, safe_basename
+from .session_control import SessionControl, place_presses
 from .utils.stream_ingest import StreamError, StreamIngest
 from .utils.run_info import load_run_info, make_run_id, save_run_info
 from .utils.run_metadata import load_run_metadata, save_run_metadata
 from .utils.drill_window import (
+    GRACE_TAIL_SEC,
     DrillWindow,
+    call_end_frame,
     compute_drill_window,
     find_drill_start_frame,
     save_drill_window_sidecar,
@@ -118,6 +123,7 @@ _RUN_ARTIFACT_SUFFIXES = (
     "_Analysis.json", "_DrillWindow.json", "_Transcription.json", "_denoised.wav",
     "_prepass_audio.wav", "_Metrics.csv", "_RunMetadata.json", "_TrackerOutput.json",
     "_PositionCache.txt", "_GazeCache.txt", "_OrientationCache.txt", "_PodCache.txt",
+    "_TrackerOutput_AfterDrillEnd.json", "_PositionCache_AfterDrillEnd.txt",
     "_PodOrientation.json", "_RoomCoverageCache.txt", "_ThreatClearanceCache.txt",
     "_POD_Sectors.png", "_POD_CameraFrame.png",
     "_Tracking_Overlays.mp4", "_Tracking_Map.mp4", "_Tracking_Map_Orientation.mp4",
@@ -155,9 +161,11 @@ class _FrameProgress:
     speed, and for a live stream how far processing runs behind what has
     arrived (the stream is buffered to disk, so falling behind loses nothing)."""
 
-    def __init__(self, frames, *, title: str, total: Optional[int], fps: float, stream=None) -> None:
+    def __init__(self, frames, *, title: str, total: Optional[int], fps: float, stream=None,
+                 on_update=None) -> None:
         self.fps = float(fps or 30.0)
         self.stream = stream
+        self.on_update = on_update
         self.bar = tqdm(frames, total=total, desc=title, unit=" frames",
                         dynamic_ncols=True, mininterval=0.5, file=sys.stderr)
 
@@ -169,11 +177,15 @@ class _FrameProgress:
             return
         t = frame_num / self.fps
         info = f"t={t:.1f}s"
+        behind = None
         if self.stream is not None:
             received = self.stream.timeline.duration_sec
             if received > 0:
-                info += f", {max(0.0, received - t):.1f}s behind live"
+                behind = max(0.0, received - t)
+                info += f", {behind:.1f}s behind live"
         self.bar.set_postfix_str(info, refresh=False)
+        if self.on_update is not None:
+            self.on_update(t, behind)
 
     def close(self, frames_done: int, finished: bool) -> None:
         self.bar.n = frames_done  # a break skips counting the last frame
@@ -183,6 +195,28 @@ class _FrameProgress:
             self.bar.total = self.bar.n
         self.bar.refresh()
         self.bar.close()
+
+
+def _build_speech_models(config: Dict[str, Any]):
+    """Load the ASR session (and the denoiser if enabled) for the drill-end
+    locator: ``(asr, denoise_or_None)``."""
+    from .utils.asr_session import build_session
+    session = build_session(config)
+    session.load()
+    denoise_session = None
+    if bool(config.get("enable_denoise", False)):
+        try:
+            from .utils.denoise import DenoiseSession
+            denoise_session = DenoiseSession(
+                model_name="dns48",
+                dry=float(config.get("denoise_dry", 0.5)),
+                device=config.get("denoise_device") or config.get("transcription_device", "cpu"),
+            )
+            denoise_session.load()
+        except Exception:
+            logging.warning("Denoise session init failed; continuing without denoise.", exc_info=True)
+            denoise_session = None
+    return session, denoise_session
 
 
 def _read_json(path: str) -> Dict[str, Any]:
@@ -480,6 +514,12 @@ class ProcessingEngine:
         # Title-derived artifact basenames, unique per output folder.
         self._basenames: Dict[str, str] = {}
         self._used_basenames: Dict[str, set] = {}
+        # Instructor start/stop of stream sessions (see session_control.py).
+        # One mt_initialize at a time; presses arrive on other server threads.
+        self.session = SessionControl()
+        self._run_lock = threading.Lock()
+        self.start_streams_now = False   # local runs: begin without a press
+        self._preloaded_speech: Optional[Tuple[Any, Any]] = None
         logging.debug("Ready to receive requests.")
 
     def _output_basename(self, vmeta_path: str, title: str, output_path: str) -> str:
@@ -799,10 +839,25 @@ class ProcessingEngine:
             return None
 
     def mt_initialize(self, messages, vmeta_paths, output_path):
-        logging.debug(f"Received initialization message with {len(vmeta_paths)} vmeta files.")
+        """Process the session's vmetas; return ``"ready"`` once results exist.
 
+        Recorded videos are processed at once. For live streams the session
+        first waits for an instructor's start press (``instructor_start``) and
+        runs until the last instructor who started presses stop, then the
+        results are computed. Returns ``"cancelled"`` when the session ended
+        before anyone pressed start, ``"busy"`` while another request runs.
+        """
+        logging.debug(f"Received initialization message with {len(vmeta_paths)} vmeta files.")
+        if not self._run_lock.acquire(blocking=False):
+            logging.error("mt_initialize called while another request is running; refused.")
+            return "busy"
+        cancelled = False
         try:
             self._prearm_streams(vmeta_paths, output_path)
+            if self._stream_ingests:
+                self.session.arm(list(self._stream_ingests.values()))
+                if self.start_streams_now:
+                    self.session.start_now()
             for vmeta_path in vmeta_paths:
                 if vmeta_path not in self.processed_vmetas:
                     logging.debug(f"Starting processing of {vmeta_path}...")
@@ -811,10 +866,15 @@ class ProcessingEngine:
 
                     self.config = config
                     self._initialize_components(vmeta_path)
+                    if config.get("input_is_stream") and not self.__start_stream(config):
+                        cancelled = True
+                        break
                     self.metrics += self.__assess()
                 else:
                     logging.debug(f"Vmeta file has previously been processed. Skipping: {vmeta_path}")
 
+            if cancelled:
+                return "cancelled"
             logging.debug("Finished Processing. Ready for metric queries.")
             return "ready"
         except Exception as e:
@@ -825,6 +885,30 @@ class ProcessingEngine:
             # Never leave a recorder listening after the request (errors,
             # streams pre-armed but not reached).
             self._close_streams()
+            self._release_preloaded_speech()
+            self.session.finish(cancelled=cancelled)
+            self._run_lock.release()
+
+    # ------------------------------------------------------------------
+    # Instructor control of stream sessions (XML-RPC; see STREAMING.md)
+    # ------------------------------------------------------------------
+    def instructor_start(self, instructor_id, press_time_ms=""):
+        """An instructor pressed start. The first start begins the analysis."""
+        return self.session.press("start", instructor_id, press_time_ms)
+
+    def instructor_stop(self, instructor_id, press_time_ms=""):
+        """An instructor pressed stop. The analysis ends when every instructor
+        who pressed start has pressed stop."""
+        return self.session.press("stop", instructor_id, press_time_ms)
+
+    def session_status(self):
+        """State of the current session (safe to poll)."""
+        return self.session.status()
+
+    def end_session(self):
+        """End the session now: before the start it is cancelled; after it,
+        the analysis finishes with results."""
+        return self.session.end_session()
 
     def __parse_messages(self, messages):
         all_keys = set()
@@ -884,7 +968,24 @@ class ProcessingEngine:
         if ingest is None:
             ingest = StreamIngest(url, output_path, config["output_basename"], config).start()
         self.stream = ingest
-        _say(f"{config['output_basename']}: waiting for the stream on {redact_url(url)} "
+        return config
+
+    def __start_stream(self, config) -> bool:
+        """Wait for the instructor's start (the models are loaded meanwhile),
+        then for the stream itself. False when the session was cancelled."""
+        ingest = self.stream
+        title = config["output_basename"]
+        if self.session.state == "waiting":
+            self._preload_speech(config)
+            _say(f"{title}: ready - waiting for an instructor to press start "
+                 f"(up to {_elapsed(ingest.settings.max_wait_sec)})...")
+            if not self.session.wait_for_start(ingest.settings.max_wait_sec):
+                _say(f"  no analysis: {self.session.end_reason or 'session cancelled'}")
+                return False
+            who = ", ".join(self.session.started_by) or "?"
+            _say(f"  started by {who}")
+        url = config.get("stream_url")
+        _say(f"{title}: waiting for the stream on {redact_url(url)} "
              f"(up to {ingest.settings.connect_timeout_sec:.0f} s)...")
         try:
             info = ingest.probe()
@@ -908,7 +1009,29 @@ class ProcessingEngine:
         config["stream_info"] = info
         config["frame_rate"] = fps
         config["frame_time"] = int((1 / fps) * 1000)
-        return config
+        return True
+
+    def _preload_speech(self, config) -> None:
+        """Load the speech models while the session waits for the start."""
+        if self._preloaded_speech is not None:
+            return
+        if not (bool(config.get("enable_transcription", True))
+                and bool(config.get("drill_window_enabled", True))):
+            return
+        _say("  loading the speech model...")
+        try:
+            self._preloaded_speech = _build_speech_models(config)
+        except Exception:
+            logging.warning("Speech model preload failed; loading it later.", exc_info=True)
+
+    def _release_preloaded_speech(self) -> None:
+        for model in self._preloaded_speech or ():
+            if model is not None:
+                try:
+                    model.close()
+                except Exception:
+                    pass
+        self._preloaded_speech = None
 
     def _is_in_entry_region(self, point):
         if not getattr(self, "entry_polys", None):
@@ -917,6 +1040,22 @@ class ProcessingEngine:
             if entry_poly.contains(point):
                 return True
         return False
+
+    def _save_after_drill_end(self, tracker_tail, points_tail) -> None:
+        """Save the frames processed after the drill end (tracker output and
+        map positions, in the usual cache formats) next to the run's caches.
+        Only the viewer's drill-end adjustment reads them; the caches the
+        metrics read end at the drill end."""
+        base = os.path.join(self.output_directory, self.video_basename)
+        try:
+            with open(after_drill_end_path(f"{base}_TrackerOutput.json"), "w") as f:
+                json.dump(tracker_tail, f, separators=(",", ":"))
+            with open(after_drill_end_path(f"{base}_PositionCache.txt"), "w") as f:
+                f.write("frame,id,mapX,mapY\n")
+                for frm, tid, mx, my in points_tail:
+                    f.write(f"{frm},{tid},{mx},{my}\n")
+        except OSError:
+            logging.warning("Could not save the frames after the drill end.", exc_info=True)
 
     def _resolve_inroom_ids(self, tracker_output, config):
         """Resolve confirmed in-room track IDs from tracker metadata."""
@@ -1166,17 +1305,21 @@ class ProcessingEngine:
 
         # Drill-end location: once the tracker confirms the first entry, a
         # background thread streams forward-chunked Parakeet transcription to
-        # find the drill end. If ``stop_at_drill_end`` (default), the frame
-        # loop stops as soon as that end is reached — post-drill footage adds
-        # nothing downstream (all artifacts and metrics are drill-window
-        # scoped). If no end can be identified (no transcript match), or the
-        # option is off, processing continues to the video end.
+        # find the drill end ("room ... clear"). Processing does not stop
+        # there: a file runs to its end and a stream until it stops, so the
+        # instructor can still move the end either way. The metrics use the
+        # frames up to the detected end only (see the scoping after the loop).
         run_locator = enable_transcription and drill_window_enabled
-        stop_at_end = bool(config.get("stop_at_drill_end", True)) and run_locator
+        if "stop_at_drill_end" in config:
+            logging.info("stop_at_drill_end is no longer used: processing always continues "
+                         "past the drill end and the metrics stop at it.")
         fps_cfg = float(config.get("frame_rate", 30.0) or 30.0)
         end_locator_thread: Optional[threading.Thread] = None
         end_locator_result: Dict[str, Any] = {}
-        end_locator_done = threading.Event()
+
+        def _end_confirmed(window) -> None:
+            # The drill end is known; transcription may still be running.
+            end_locator_result["confirmed"] = window
 
         # Static-video mode: run the whole audio pipeline now, before the
         # vision loop. On failure fall back to the streaming path (the
@@ -1190,36 +1333,23 @@ class ProcessingEngine:
                     "transcription during the frame loop."
                 )
 
-        def _build_speech_models():
-            from .utils.asr_session import build_session
-            session = build_session(config)
-            session.load()
-            denoise_session = None
-            if bool(config.get("enable_denoise", False)):
-                try:
-                    from .utils.denoise import DenoiseSession
-                    denoise_session = DenoiseSession(
-                        model_name="dns48",
-                        dry=float(config.get("denoise_dry", 0.5)),
-                        device=config.get("denoise_device") or config.get("transcription_device", "cpu"),
-                    )
-                    denoise_session.load()
-                except Exception:
-                    logging.warning("Denoise session init failed; continuing without denoise.", exc_info=True)
-                    denoise_session = None
-            return session, denoise_session
-
         # The drill-end locator's speech models load now, before the frame
         # loop. Loaded at the first entry (as before), their ~6 s of CPU and
         # Python work ran in the middle of the drill and stalled the frame loop
-        # for up to half a second per frame. A stream keeps buffering meanwhile.
+        # for up to half a second per frame. A stream session loads them while
+        # it waits for the start press.
         speech_models: Dict[str, Any] = {}
         if run_locator and prepass_sidecar is None:
-            _say("  loading the speech model...")
-            try:
-                speech_models["asr"], speech_models["denoise"] = _build_speech_models()
-            except Exception:
-                logging.warning("Speech model preload failed; retrying at the first entry.", exc_info=True)
+            if self._preloaded_speech is not None:
+                speech_models["asr"], speech_models["denoise"] = self._preloaded_speech
+                self._preloaded_speech = None
+            else:
+                _say("  loading the speech model...")
+                try:
+                    speech_models["asr"], speech_models["denoise"] = _build_speech_models(config)
+                except Exception:
+                    logging.warning("Speech model preload failed; retrying at the first entry.",
+                                    exc_info=True)
 
         def _locate_drill_end(entry_frame: int) -> None:
             if prepass_sidecar is not None:
@@ -1234,6 +1364,8 @@ class ProcessingEngine:
                         config=config,
                     )
                     end_locator_result["window"] = window
+                    if not window.end_uncertain:
+                        _end_confirmed(window)
                     logging.info(
                         "Prepass drill-end: end_frame=%s reason=%s.",
                         window.end_frame, window.decision_reason,
@@ -1242,18 +1374,16 @@ class ProcessingEngine:
                     logging.exception(
                         "Drill-end location failed; processing continues to video end."
                     )
-                finally:
-                    end_locator_done.set()
                 return
-            # Loads the ASR model once and transcribes only up to ~one
-            # confirmation chunk past the drill end (never to EOF), then writes
-            # the standard Transcription.json sidecar from the accumulated
-            # segments. Runs in a background thread from first entry.
+            # Transcribes forward from the first entry: reports the drill end
+            # as soon as it is confirmed, keeps transcribing to the end of the
+            # audio, then writes the standard Transcription.json sidecar.
+            # Runs in a background thread from first entry.
             try:
                 from .utils.drill_stream import locate_drill_end_streaming
                 session, denoise_session = speech_models.pop("asr", None), speech_models.pop("denoise", None)
                 if session is None:
-                    session, denoise_session = _build_speech_models()
+                    session, denoise_session = _build_speech_models(config)
                 try:
                     res = locate_drill_end_streaming(
                         source_path=config["video_path"],
@@ -1266,6 +1396,7 @@ class ProcessingEngine:
                         session=session,
                         denoise_session=denoise_session,
                         audio_source=stream.audio_source() if is_stream else None,
+                        on_confirmed=_end_confirmed,
                     )
                 finally:
                     session.close()
@@ -1307,6 +1438,8 @@ class ProcessingEngine:
                     denoise=denoise_info,
                 )
                 end_locator_result["window"] = res.window
+                if not res.window.end_uncertain:
+                    _end_confirmed(res.window)
                 logging.info(
                     "Streaming drill-end: end_frame=%s reason=%s (%.1fs audio, %d passes, %.1fs).",
                     res.window.end_frame, res.window.decision_reason,
@@ -1314,8 +1447,6 @@ class ProcessingEngine:
                 )
             except Exception:
                 logging.exception("Drill-end location failed; processing continues to video end.")
-            finally:
-                end_locator_done.set()
 
         # Frame source. A stream yields frames on a constant-frame-rate grid:
         # frame N is always t = (N-1)/fps however the packets arrived, and a
@@ -1327,12 +1458,29 @@ class ProcessingEngine:
         last_instances: Optional[list] = None
         loop_stop_reason: Optional[str] = None
         stream_settings = stream.settings if is_stream else None
+        def _session_progress(t: float, behind: Optional[float]) -> None:
+            self.session.set_progress(title=self.video_basename, processed_sec=round(t, 1),
+                                      behind_live_sec=round(behind, 1) if behind is not None else None)
+
         progress = _FrameProgress(frame_iter, title=self.video_basename, total=frame_total,
-                                  fps=fps_cfg, stream=stream)
+                                  fps=fps_cfg, stream=stream,
+                                  on_update=_session_progress if is_stream else None)
         end_announced = False
+        # When each processed stream frame reached the EAE: places the
+        # instructors' presses on the video after the loop.
+        frame_arrivals: List[Optional[float]] = []
 
         for frame_num, frame, frame_meta in progress:
+            if is_stream and frame_meta is not None and frame_meta.arrival is not None:
+                # The last stop press ends the analysis at the video that had
+                # arrived by then; later frames are not analyzed.
+                stop_at = self.session.stop_at
+                if stop_at is not None and frame_meta.arrival > stop_at:
+                    loop_stop_reason = self.session.end_reason or "instructor_stop"
+                    break
             processed_frames += 1
+            if is_stream:
+                frame_arrivals.append(frame_meta.arrival if frame_meta is not None else None)
             progress.update(frame_num)
 
             if frame_meta is not None and frame_meta.duplicate and last_instances is not None:
@@ -1571,49 +1719,54 @@ class ProcessingEngine:
                 )
                 loop_stop_reason = "max_frames_after_first_entry"
                 break
-            if not end_announced and end_locator_done.is_set():
+            confirmed_w = end_locator_result.get("confirmed")
+            if not end_announced and confirmed_w is not None:
                 end_announced = True
-                _w = end_locator_result.get("window")
-                if _w is not None and not _w.end_uncertain:
-                    _word = (_w.end_anchor or {}).get("word")
-                    _say(f"  drill end at {int(_w.end_frame) / fps_cfg:.2f} s (frame {int(_w.end_frame)})"
-                         + (f', on "{_word}"' if _word else ""))
-            if stop_at_end and end_locator_done.is_set():
-                _w = end_locator_result.get("window")
-                if (_w is not None and not _w.end_uncertain
-                        and frame_num >= int(_w.end_frame)):
-                    logging.info(
-                        "Stopping at frame %d: drill end identified at frame %d (%s).",
-                        frame_num, int(_w.end_frame), _w.decision_reason,
-                    )
-                    loop_stop_reason = "drill_end"
-                    break
+                _word = (confirmed_w.end_anchor or {}).get("word")
+                _say(f"  drill end at {int(confirmed_w.end_frame) / fps_cfg:.2f} s "
+                     f"(frame {int(confirmed_w.end_frame)})"
+                     + (f', on "{_word}"' if _word else "")
+                     + (" - processing continues" if is_stream else ""))
             if stream_settings is not None:
-                # A live stream need not end on its own: cap the processed
-                # media time overall and after the first entry (no "room
-                # clear" ever confirmed). Both are generous safety nets.
+                # A live stream need not end on its own: these caps are the
+                # safety nets for a stream nobody stops.
                 media_sec = frame_num / fps_cfg
                 if media_sec >= stream_settings.max_duration_sec:
                     logging.warning("Stream processing cap reached (%.0fs); stopping.", media_sec)
                     loop_stop_reason = "max_duration"
                     break
-                if (first_entry_frame_live is not None
+                if (confirmed_w is not None
+                        and (frame_num - int(confirmed_w.end_frame)) / fps_cfg
+                        >= stream_settings.max_after_drill_end_sec):
+                    logging.info("%.0fs processed past the drill end; stopping.",
+                                 stream_settings.max_after_drill_end_sec)
+                    loop_stop_reason = "max_after_drill_end"
+                    break
+                if (confirmed_w is None and first_entry_frame_live is not None
                         and (frame_num - first_entry_frame_live) / fps_cfg
                         >= stream_settings.max_after_entry_sec):
-                    _w = end_locator_result.get("window")
-                    if _w is None or _w.end_uncertain:
-                        logging.warning(
-                            "No drill end within %.0fs of the first entry; stopping.",
-                            stream_settings.max_after_entry_sec,
-                        )
-                        loop_stop_reason = "max_after_entry"
-                        break
+                    logging.warning(
+                        "No drill end within %.0fs of the first entry; stopping.",
+                        stream_settings.max_after_entry_sec,
+                    )
+                    loop_stop_reason = "max_after_entry"
+                    break
 
-        progress.close(processed_frames, finished=loop_stop_reason in (None, "drill_end"))
+        if (is_stream and loop_stop_reason is None
+                and stream.recorder.stop_reason == "session_ended"):
+            # The recording ended at the session's end (the last stop press,
+            # GIFT) before a later frame was read: that is why the loop ended.
+            loop_stop_reason = self.session.end_reason or "instructor_stop"
+        progress.close(processed_frames, finished=loop_stop_reason is None)
+        if is_stream:
+            last_arrival = next((a for a in reversed(frame_arrivals) if a is not None), None)
+            self.session.processing_ended(loop_stop_reason or "stream_ended", last_arrival)
         _say({
-            "drill_end": "  stopped at the drill end",
+            "instructor_stop": "  stopped: the last instructor pressed stop",
+            "ended_by_gift": "  stopped: GIFT ended the session",
             "max_frames_after_first_entry": "  stopped: max_frames_after_first_entry reached",
             "max_duration": "  stopped: stream_max_duration_sec reached",
+            "max_after_drill_end": "  stopped: stream_max_after_drill_end_sec past the drill end",
             "max_after_entry": "  stopped: no drill end within stream_max_after_entry_sec",
         }.get(loop_stop_reason, "  stream ended" if is_stream else "  end of video"))
         if vs is not None:
@@ -1656,32 +1809,6 @@ class ProcessingEngine:
                 stream_report["video"].get("frames_dropped", 0),
                 stream_report.get("stop_reason"),
             )
-
-        if loop_stop_reason == "drill_end":
-            # The loop stops at the drill end only once "room clear" is
-            # confirmed, so a late confirmation (transcription slower than the
-            # frame loop: busy CPU, fast GPU, a 30 fps source) leaves frames
-            # processed past the end. They are not part of the drill; keeping
-            # them would let post-drill footage pick the entrants (longest
-            # tracked) and make results depend on processing speed. Drop them,
-            # exactly as if the loop had stopped on the end frame.
-            _w = end_locator_result.get("window")
-            _end = int(_w.end_frame) if _w is not None else processed_frames
-            if processed_frames > _end:
-                logging.info("Discarding %d frame(s) processed past the drill end (frame %d).",
-                             processed_frames - _end, _end)
-                tracker_output = [e for e in tracker_output if int(e["frame"]) <= _end]
-                all_frames = all_frames[:_end]
-                all_map_points = [p for p in all_map_points if int(p[0]) <= _end]
-                gaze_info = {k: v for k, v in gaze_info.items() if int(k[0]) <= _end}
-                tracks_by_id = {tid: traj[:_end] for tid, traj in tracks_by_id.items()
-                                if any(p is not None for p in traj[:_end])}
-                processed_frames = _end
-
-        inroom_ids = self._resolve_inroom_ids(tracker_output, config)
-        entry_ids = self._resolve_entry_ids(tracker_output)
-        logging.debug(f"Resolved entry IDs from tracker metadata: {entry_ids}")
-        logging.debug(f"Resolved in-room IDs from tracker metadata: {inroom_ids}")
 
         fall_frames = None
 
@@ -1752,10 +1879,51 @@ class ProcessingEngine:
                 drill_window.decision_reason += (
                     "; clamped_to_stream_end" if is_stream else "; clamped_to_last_frame")
 
+        # What the drill end rests on. With no "room clear" heard, a stream's
+        # end is the reference instructor's stop press (by default the one who
+        # started the session): still marked uncertain, and movable in the
+        # viewer like any end.
+        session_info: Optional[Dict[str, Any]] = None
+        if is_stream:
+            snap = self.session.snapshot()
+            session_info = {
+                "session_id": snap["session_id"],
+                "started_by": snap["started_by"],
+                "reference_instructor": snap["reference_instructor"],
+                "end_reason": loop_stop_reason or snap["end_reason"] or "stream_ended",
+                "processed_frames": int(processed_frames),
+                "presses": place_presses(snap["presses"], frame_arrivals, fps),
+            }
+        drill_window.end_source = "last_frame" if drill_window.end_uncertain else "speech"
+        if drill_window.decision_reason == "drill_window_disabled":
+            drill_window.end_source = "last_frame"
+        ref = (session_info or {}).get("reference_instructor")
+        drill_window.reference_instructor = ref
+        if drill_window.end_uncertain and ref:
+            stops = [p for p in session_info["presses"]
+                     if p["instructor_id"] == ref and p["action"] == "stop" and p["counted"]]
+            ref_frame = stops[-1]["frame"] if stops else None
+            if ref_frame and int(drill_window.start_frame) < int(ref_frame) <= processed_frames:
+                drill_window.end_frame = int(ref_frame)
+                drill_window.end_time_sec = drill_window.end_frame / fps if fps > 0 else None
+                drill_window.end_source = "instructor_stop"
+                drill_window.decision_reason += f"; ended_at_stop_of_{ref}"
+
+        # Where each "room clear" call heard would end the drill: the viewer
+        # offers the other calls as alternative ends.
+        grace = float(config.get("drill_window_grace_tail_sec", GRACE_TAIL_SEC))
+        for cand in drill_window.candidates or []:
+            if isinstance(cand.get("call_end_sec"), (int, float)):
+                cand["end_frame"] = call_end_frame(
+                    cand["call_end_sec"], fps=fps, grace_tail=grace,
+                    drill_start_frame=int(drill_window.start_frame),
+                    total_frames=max(int(drill_window.start_frame), int(processed_frames)))
+
         _dw0, _dw1 = int(drill_window.start_frame), int(drill_window.end_frame)
         _say(f"  drill window: frames {_dw0}-{_dw1} ({(_dw0 - 1) / fps:.1f}-{_dw1 / fps:.1f} s)"
              + (f", end uncertain ({drill_window.decision_reason.split(';')[0]})"
-                if drill_window.end_uncertain else ""))
+                if drill_window.end_uncertain else "")
+             + (f", end at {ref}'s stop" if drill_window.end_source == "instructor_stop" else ""))
         save_drill_window_sidecar(
             drill_window,
             output_directory=self.output_directory,
@@ -1765,7 +1933,34 @@ class ProcessingEngine:
         drill_start_frame = int(drill_window.start_frame)
         drill_end_frame = int(drill_window.end_frame)
         drill_start_sec = drill_window.start_time_sec or 0.0
-        drill_end_sec = drill_window.end_time_sec or (processed_frames / fps if fps > 0 else None)
+
+        # ------------------------------------------------------------------
+        # Frames the metrics see: 1..drill_end. Processing went on past the
+        # detected end so the instructor can move it later, but every score
+        # (and every cache the metrics read) uses exactly what a run that
+        # stopped at the drill end would: frames after it would otherwise
+        # change who counts as an entrant (longest tracked) and shift the
+        # smoothed series near the end. Those frames are kept for the overlay
+        # videos (``video_*``) and saved separately for the viewer.
+        # ------------------------------------------------------------------
+        video_tracker_output = tracker_output
+        video_map_points = all_map_points
+        video_gaze_info = gaze_info
+        if processed_frames > drill_end_frame:
+            tail_tracker = [e for e in tracker_output if int(e["frame"]) > drill_end_frame]
+            tail_points = [p for p in all_map_points if int(p[0]) > drill_end_frame]
+            tracker_output = tracker_output_until(tracker_output, drill_end_frame)
+            all_frames = all_frames[:drill_end_frame]
+            all_map_points = [p for p in all_map_points if int(p[0]) <= drill_end_frame]
+            gaze_info = {k: v for k, v in gaze_info.items() if int(k[0]) <= drill_end_frame}
+            tracks_by_id = tracks_until(tracks_by_id, drill_end_frame)
+            self._save_after_drill_end(tail_tracker, tail_points)
+        scored_frames = min(processed_frames, drill_end_frame)
+
+        inroom_ids = self._resolve_inroom_ids(tracker_output, config)
+        entry_ids = self._resolve_entry_ids(tracker_output)
+        logging.debug(f"Resolved entry IDs from tracker metadata: {entry_ids}")
+        logging.debug(f"Resolved in-room IDs from tracker metadata: {inroom_ids}")
 
         save_position_cache(all_map_points, self.output_directory, self.video_basename)
         save_gaze_cache(gaze_info, self.output_directory, self.video_basename)
@@ -1847,9 +2042,9 @@ class ProcessingEngine:
         def _attach_audio(viz_key: str) -> None:
             # Always muxes from the ORIGINAL source. Even when denoising is
             # enabled, only the transcription consumes the denoised WAV;
-            # saved annotated videos retain the un-denoised audio. When the
-            # annotated video is trimmed to the drill window, the source
-            # audio is sliced to the same range so the two stay in sync.
+            # saved annotated videos retain the un-denoised audio. The
+            # annotated videos run from the drill start to the last processed
+            # frame; the source audio is sliced to the same range.
             if not preserve_audio_enabled:
                 return
             suffix = VIS_VMETA_SUFFIX.get(viz_key)
@@ -1862,8 +2057,16 @@ class ProcessingEngine:
                 annotated_path,
                 config["video_path"],
                 audio_start_sec=drill_start_sec if drill_start_sec > 0 else None,
-                audio_end_sec=drill_end_sec,
+                audio_end_sec=video_end_sec,
             )
+
+        # The overlay videos run from the drill start to the last processed
+        # frame, past the drill end, so the viewer can show (and the
+        # instructor can move the end into) what happened afterwards. They
+        # draw the tracking of every processed frame; layers derived from the
+        # metrics (clearance, orientation arrows) stop at the drill end.
+        video_end_frame = processed_frames
+        video_end_sec = video_end_frame / fps if fps > 0 else None
 
         # ------------------------------------------------------------------
         _say("  writing videos...")
@@ -1912,7 +2115,7 @@ class ProcessingEngine:
         if "annotate_camera_with_gaze_triangle" in self.enabled_visualizations:
             camera_overlay_specs.append(
                 gaze_triangle_overlay_spec(
-                    gaze_info,
+                    video_gaze_info,
                     self.output_directory,
                     self.video_basename,
                     inroom_ids,
@@ -1951,12 +2154,12 @@ class ProcessingEngine:
             camera_overlay_specs = []
         if camera_overlay_specs:
             annotate_camera_videos_combined(
-                tracker_output,
+                video_tracker_output,
                 config["frame_rate"],
                 camera_overlay_specs,
                 video_path=config["video_path"],
                 start_frame=drill_start_frame,
-                end_frame=drill_end_frame,
+                end_frame=video_end_frame,
             )
             for viz_key in camera_overlay_keys:
                 _attach_audio(viz_key)
@@ -1964,14 +2167,14 @@ class ProcessingEngine:
         if "annotate_map_video" in self.enabled_visualizations:
             annotate_map_video(
                 config["Map Image"],
-                all_map_points,
+                video_map_points,
                 config["frame_rate"],
                 self.output_directory,
                 self.video_basename,
                 total_frames=processed_frames,
                 inroom_ids=inroom_ids,
                 start_frame=drill_start_frame,
-                end_frame=drill_end_frame,
+                end_frame=video_end_frame,
                 orientation_by_frame=orientation_by_frame or None,
             )
 
@@ -1981,7 +2184,7 @@ class ProcessingEngine:
                 annotate_map_with_gaze(
                     map_image=config["Map Image"],
                     pixel_mapper=self.mapper,
-                    gaze_info=gaze_info,
+                    gaze_info=video_gaze_info,
                     room_boundary_coords=list(self.boundary.exterior.coords),
                     frame_rate=config["frame_rate"],
                     output_directory=self.output_directory,
@@ -1993,7 +2196,7 @@ class ProcessingEngine:
                     total_frames=processed_frames,
                     accumulated_clear=True,
                     start_frame=drill_start_frame,
-                    end_frame=drill_end_frame,
+                    end_frame=video_end_frame,
                 )
 
             if needs_room_coverage:
@@ -2003,7 +2206,7 @@ class ProcessingEngine:
                     gaze_info=gaze_info,
                     room_boundary_coords=list(self.boundary.exterior.coords),
                     frame_rate=config["frame_rate"],
-                    total_frames=processed_frames,
+                    total_frames=scored_frames,
                     inroom_ids=inroom_ids,
                     half_angle_deg=half_visual_angle_deg,
                     start_frame=drill_start_frame,
@@ -2017,13 +2220,13 @@ class ProcessingEngine:
             try:
                 from src.pose3d_viz import render_pose3d_plot_video
                 render_pose3d_plot_video(
-                    tracker_output,
+                    video_tracker_output,
                     frame_rate=config["frame_rate"],
                     output_directory=self.output_directory,
                     video_basename=self.video_basename,
                     video_path=config.get("video_path"),
                     start_frame=drill_start_frame,
-                    end_frame=drill_end_frame,
+                    end_frame=video_end_frame,
                 )
             except Exception:
                 logging.warning("Pose3D plot rendering failed; continuing.", exc_info=True)
@@ -2136,7 +2339,7 @@ class ProcessingEngine:
             if "annotate_map_pod_video" in self.enabled_visualizations:
                 annotate_map_pod_video(
                     config["Map Image"],
-                    all_map_points=all_map_points,
+                    all_map_points=video_map_points,
                     assignment=assignment,
                     dynamic_work_areas=dynamic_work_areas,
                     pod_capture_data=pod_capture_data,
@@ -2146,13 +2349,13 @@ class ProcessingEngine:
                     total_frames=processed_frames,
                     inroom_ids=inroom_ids,
                     start_frame=drill_start_frame,
-                    end_frame=drill_end_frame,
+                    end_frame=video_end_frame,
                 )
 
             if "annotate_map_pod_with_paths_video" in self.enabled_visualizations:
                 annotate_map_pod_with_paths_video(
                     config["Map Image"],
-                    all_map_points=all_map_points,
+                    all_map_points=video_map_points,
                     assignment=assignment,
                     dynamic_work_areas=dynamic_work_areas,
                     pod_capture_data=pod_capture_data,
@@ -2162,7 +2365,7 @@ class ProcessingEngine:
                     total_frames=processed_frames,
                     inroom_ids=inroom_ids,
                     start_frame=drill_start_frame,
-                    end_frame=drill_end_frame,
+                    end_frame=video_end_frame,
                 )
 
         context = MetricContext(
@@ -2363,6 +2566,10 @@ class ProcessingEngine:
                 data_artifacts["stream_report"] = stream.report_path
                 if source_info.get("capture"):
                     data_artifacts["stream_capture"] = source_info["capture"]
+            if session_info is not None:
+                # Every instructor press, placed on the video (viewer markers,
+                # instructor filter and reference choice).
+                analysis_session["session_control"] = session_info
 
             with open(analysis_json_path, "w") as f:
                 json.dump(analysis_session, f, indent=4)

@@ -42,6 +42,7 @@ the Analysis Viewer consume exactly like a static input — and writes
 from __future__ import annotations
 
 import atexit
+import bisect
 import json
 import logging
 import os
@@ -51,9 +52,10 @@ import subprocess
 import threading
 import time
 import weakref
+from collections import deque
 from dataclasses import dataclass, field
 from fractions import Fraction
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
+from typing import Any, Deque, Dict, Iterator, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -110,10 +112,13 @@ def _as_float(value: Any, default: Optional[float]) -> Optional[float]:
 class StreamSettings:
     """Stream-handling knobs (config keys in parentheses; all optional)."""
 
-    connect_timeout_sec: float = 120.0  # (stream_connect_timeout_sec) wait for first data
+    max_wait_sec: float = 14400.0       # (stream_max_wait_sec) wait for the first start press
+    preroll_sec: float = 10.0           # (stream_preroll_sec) stream kept from before the start press
+    connect_timeout_sec: float = 120.0  # (stream_connect_timeout_sec) wait for data after the start
     idle_timeout_sec: float = 15.0      # (stream_idle_timeout_sec) no data this long → stream ended
     max_duration_sec: float = 3600.0    # (stream_max_duration_sec) cap on processed media time
     max_after_entry_sec: float = 600.0  # (stream_max_after_entry_sec) cap after first entry w/o drill end
+    max_after_drill_end_sec: float = 120.0  # (stream_max_after_drill_end_sec) cap past a heard drill end
     frame_rate: Optional[float] = None  # (stream_frame_rate) force the frame rate
     fps_probe_sec: float = 2.0          # (stream_fps_probe_sec) media time used to measure fps
     # Forward timestamp jumps: one shorter than the idle timeout can be a real
@@ -150,10 +155,14 @@ class StreamSettings:
         idle = max(1.0, _as_float(c.get("stream_idle_timeout_sec"), d.idle_timeout_sec))
         longest_outage = idle + 1.0   # see max_gap_fill_sec / discontinuity_sec
         return cls(
+            max_wait_sec=max(1.0, _as_float(c.get("stream_max_wait_sec"), d.max_wait_sec)),
+            preroll_sec=max(0.0, _as_float(c.get("stream_preroll_sec"), d.preroll_sec)),
             connect_timeout_sec=max(1.0, _as_float(c.get("stream_connect_timeout_sec"), d.connect_timeout_sec)),
             idle_timeout_sec=idle,
             max_duration_sec=max(1.0, _as_float(c.get("stream_max_duration_sec"), d.max_duration_sec)),
             max_after_entry_sec=max(1.0, _as_float(c.get("stream_max_after_entry_sec"), d.max_after_entry_sec)),
+            max_after_drill_end_sec=max(0.0, _as_float(c.get("stream_max_after_drill_end_sec"),
+                                                       d.max_after_drill_end_sec)),
             frame_rate=fr if fr and 1.0 <= fr <= 1000.0 else None,
             fps_probe_sec=min(10.0, max(0.25, _as_float(c.get("stream_fps_probe_sec"), d.fps_probe_sec))),
             max_gap_fill_sec=max(0.0, _as_float(c.get("stream_max_gap_fill_sec"), longest_outage)),
@@ -717,15 +726,29 @@ def _udp_url_with_defaults(url: str, settings: StreamSettings) -> str:
 class StreamRecorder:
     """Receive a stream with ffmpeg into a growing MPEG-TS capture file.
 
-    A supervisor thread owns the ffmpeg process: it restarts it while no
-    data has arrived yet (until ``connect_timeout_sec``), watches the capture
-    file grow (arrival bookkeeping + idle detection), and stops it gracefully
-    on request (``q``, then SIGINT/CTRL_BREAK twice, then kill).
-    ``finished`` is set only after ffmpeg has exited, so readers that see it
+    ffmpeg copies the stream (no decoding) into a pipe that a reader thread
+    drains. Until :meth:`begin` the bytes only fill an in-memory pre-roll of
+    the last ``preroll_sec``, so a session waiting for the instructor's start
+    press uses no disk and no decoding however long it waits. ``begin``
+    writes the pre-roll to the capture file and every later byte follows it.
+    Each write is logged with its arrival time, so any byte of the capture can
+    be traced to the moment it reached the EAE (:meth:`arrival_of`).
+
+    A supervisor thread owns ffmpeg: it restarts it while no capture data has
+    arrived (for as long as the session waits for the start, then for
+    ``connect_timeout_sec``), stops on idle once recording, ends the recording
+    ``STOP_TAIL_SEC`` after :meth:`end_at`, and stops gracefully on request
+    (``q``, then SIGINT/CTRL_BREAK twice, then kill). ``finished`` is set only
+    after ffmpeg has exited and the pipe is drained, so readers that see it
     know every byte is on disk.
     """
 
     POLL_SEC = 0.05
+    READ_SIZE = 1 << 16
+    TS_PACKET = 188
+    # Recording continues this long after the last stop press, so the video
+    # that had arrived by the press is through ffmpeg and on disk.
+    STOP_TAIL_SEC = 1.0
 
     def __init__(self, url: str, capture_path: str, log_path: str, settings: StreamSettings) -> None:
         self.url = url
@@ -734,15 +757,26 @@ class StreamRecorder:
         self.settings = settings
         self.ffmpeg = _find_binary("ffmpeg")
         self.finished = threading.Event()
-        self.data_started = threading.Event()
+        self.data_started = threading.Event()   # capture data written
+        self.recording = threading.Event()      # begin() called
         self._stop_requested = threading.Event()
         self._lock = threading.Lock()
         self._proc: Optional[subprocess.Popen] = None
         self._thread: Optional[threading.Thread] = None
-        self.size = 0
+        self._fh = None
+        # Pre-roll while waiting: (arrival, offset in this ffmpeg's output, bytes).
+        self._ring: Deque[Tuple[float, int, bytes]] = deque()
+        self._arrival_offsets: List[int] = []   # capture size after each write
+        self._arrival_times: List[float] = []   # monotonic arrival of that write
+        self.size = 0                           # capture bytes
+        self.received = 0                       # bytes received in total
+        self.preroll_bytes = 0
         self.started_wall: Optional[float] = None
+        self.begin_wall: Optional[float] = None
+        self.stop_at_wall: Optional[float] = None
         self.first_data_wall: Optional[float] = None
         self.last_growth_wall: Optional[float] = None
+        self.last_rx_wall: Optional[float] = None
         self.ended_wall: Optional[float] = None
         self.spawns = 0
         self.stop_reason: Optional[str] = None
@@ -767,12 +801,10 @@ class StreamRecorder:
             "-c", "copy", *audio_codec,
             # Write packets as they arrive: no interleaving queue (one stalled
             # stream must not hold back the other) and flush per packet so the
-            # followers see data promptly.
+            # followers see data promptly. If the EAE dies, the broken pipe
+            # ends ffmpeg too.
             "-max_interleave_delta", "0", "-flush_packets", "1",
-            # Backstop for an orphaned recorder (EAE killed while a camera
-            # keeps streaming): stop after the processing cap's worth of media.
-            "-t", f"{s.max_duration_sec + s.connect_timeout_sec + 120:.0f}",
-            "-f", "mpegts", "-y", self.capture_path,
+            "-f", "mpegts", "pipe:1",
         ]
 
     # -- lifecycle -------------------------------------------------------------
@@ -784,6 +816,38 @@ class StreamRecorder:
         _LIVE_RECORDERS.add(self)
         self._thread = threading.Thread(target=self._supervise, name="stream-recorder", daemon=True)
         self._thread.start()
+
+    def begin(self) -> None:
+        """Start recording: the pre-roll goes to the capture file, then every
+        byte as it arrives. Idempotent."""
+        with self._lock:
+            if self.recording.is_set():
+                return
+            self.begin_wall = time.monotonic()
+            try:
+                self._fh = open(self.capture_path, "wb")
+            except OSError as exc:
+                self.error = f"cannot write {self.capture_path}: {exc}"
+                logger.error("Stream capture cannot be written: %s", exc)
+            if self._ring:
+                # Start on a TS packet boundary of ffmpeg's output.
+                skip = (-self._ring[0][1]) % self.TS_PACKET
+                for t, _off, data in self._ring:
+                    if skip:
+                        cut = min(skip, len(data))
+                        data, skip = data[cut:], skip - cut
+                    if data:
+                        self._write_locked(data, t)
+                self.preroll_bytes = self.size
+            self._ring.clear()
+            self.recording.set()
+
+    def end_at(self, wall: float) -> None:
+        """Stop recording once the video received by ``wall`` (monotonic) is
+        on disk. Frames that arrived later are not analyzed."""
+        with self._lock:
+            if self.stop_at_wall is None:
+                self.stop_at_wall = float(wall)
 
     def _spawn(self) -> subprocess.Popen:
         kwargs: Dict[str, Any] = {}
@@ -797,13 +861,71 @@ class StreamRecorder:
             )).encode("utf-8", "replace"))
             log.flush()
             proc = subprocess.Popen(
-                self.command(), stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                stderr=log, **kwargs,
+                self.command(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=log, bufsize=0, **kwargs,
             )
         finally:
             log.close()
         self.spawns += 1
         return proc
+
+    def _tap(self, proc: subprocess.Popen) -> None:
+        """Drain ffmpeg's output: pre-roll while waiting, capture once recording."""
+        out = proc.stdout
+        offset = 0
+        preroll = max(0.0, float(self.settings.preroll_sec))
+        try:
+            while True:
+                data = out.read(self.READ_SIZE) if out is not None else b""
+                if not data:
+                    break
+                now = time.monotonic()
+                with self._lock:
+                    self.received += len(data)
+                    self.last_rx_wall = now
+                    if self.recording.is_set():
+                        self._write_locked(data, now)
+                    else:
+                        self._ring.append((now, offset, data))
+                        while len(self._ring) > 1 and self._ring[1][0] <= now - preroll:
+                            self._ring.popleft()
+                offset += len(data)
+        except (OSError, ValueError) as exc:  # pragma: no cover - defensive
+            logger.warning("Stream recorder pipe failed: %s", exc)
+
+    def _write_locked(self, data: bytes, arrival: float) -> None:
+        if self._fh is None:
+            return
+        try:
+            self._fh.write(data)
+            self._fh.flush()
+        except OSError as exc:
+            self.error = f"capture write failed: {exc}"
+            return
+        now = time.monotonic()
+        self.size += len(data)
+        self._arrival_offsets.append(self.size)
+        self._arrival_times.append(arrival)
+        self.last_growth_wall = now
+        if self.first_data_wall is None:
+            self.first_data_wall = now
+            self.data_started.set()
+
+    def arrival_of(self, offset: Optional[int]) -> Optional[float]:
+        """Monotonic time at which capture byte ``offset`` reached the EAE."""
+        if offset is None or offset < 0:
+            return None
+        with self._lock:
+            i = bisect.bisect_right(self._arrival_offsets, int(offset))
+            if i < len(self._arrival_times):
+                return self._arrival_times[i]
+            return self._arrival_times[-1] if self._arrival_times else None
+
+    @property
+    def receiving(self) -> bool:
+        """Data arrived within the last two seconds."""
+        t = self.last_rx_wall
+        return t is not None and time.monotonic() - t < 2.0
 
     def _supervise(self) -> None:
         s = self.settings
@@ -812,28 +934,37 @@ class StreamRecorder:
                 with self._lock:
                     if self._stop_requested.is_set():
                         break
+                    if not self.recording.is_set():
+                        self._ring.clear()   # a new ffmpeg: older pre-roll is stale
                     proc = self._proc = self._spawn()
+                tap = threading.Thread(target=self._tap, args=(proc,), name="stream-tap", daemon=True)
+                tap.start()
                 while proc.poll() is None:
-                    self._poll_size()
                     now = time.monotonic()
                     if self._stop_requested.is_set():
                         self._graceful_stop(proc)
                         break
-                    if not self.data_started.is_set():
-                        if now - (self.started_wall or now) > s.connect_timeout_sec:
-                            self.stop_reason = self.stop_reason or "connect_timeout"
+                    if self.recording.is_set():
+                        if self.stop_at_wall is not None and now >= self.stop_at_wall + self.STOP_TAIL_SEC:
+                            # The session ended (last stop press, GIFT, a cap).
+                            self.stop_reason = self.stop_reason or "session_ended"
                             self._graceful_stop(proc)
                             break
-                    elif now - (self.last_growth_wall or now) > s.idle_timeout_sec + 3.0:
-                        # Protocol-independent idle stop (UDP normally ends
-                        # itself via its socket timeout first).
-                        self.stop_reason = self.stop_reason or "stream_idle"
-                        self._graceful_stop(proc)
-                        break
+                        if not self.data_started.is_set():
+                            if now - (self.begin_wall or now) > s.connect_timeout_sec:
+                                self.stop_reason = self.stop_reason or "connect_timeout"
+                                self._graceful_stop(proc)
+                                break
+                        elif now - (self.last_growth_wall or now) > s.idle_timeout_sec + 3.0:
+                            # Protocol-independent idle stop (UDP normally ends
+                            # itself via its socket timeout first).
+                            self.stop_reason = self.stop_reason or "stream_idle"
+                            self._graceful_stop(proc)
+                            break
                     time.sleep(self.POLL_SEC)
+                tap.join(10.0)
                 self.exit_codes.append(proc.poll())
-                self._poll_size()
-                if self.data_started.is_set() or self._stop_requested.is_set():
+                if self._stop_requested.is_set() or self.stop_reason or self.data_started.is_set():
                     break
                 if not self.audio_transcode and self._log_mentions(
                     "not currently supported in container", "could not write header",
@@ -842,32 +973,28 @@ class StreamRecorder:
                     self.audio_transcode = True
                     logger.warning("Stream audio cannot be copied into MPEG-TS; re-encoding it to AAC.")
                     continue
-                if time.monotonic() - (self.started_wall or 0.0) > s.connect_timeout_sec:
+                if (self.recording.is_set()
+                        and time.monotonic() - (self.begin_wall or 0.0) > s.connect_timeout_sec):
                     self.stop_reason = self.stop_reason or "connect_timeout"
                     break
-                time.sleep(0.1)  # no data yet — listen again (keep the unbound gap short)
+                # No data yet (or still waiting for the start press): listen
+                # again, keeping the unbound gap short.
+                time.sleep(0.1)
             if self.data_started.is_set() and self.stop_reason is None:
                 self.stop_reason = "stream_ended"
         except Exception as exc:  # pragma: no cover - defensive
             self.error = f"{type(exc).__name__}: {exc}"
             logger.exception("Stream recorder supervisor failed")
         finally:
-            self._poll_size()
+            with self._lock:
+                if self._fh is not None:
+                    try:
+                        self._fh.close()
+                    except OSError:
+                        pass
+                    self._fh = None
             self.ended_wall = time.monotonic()
             self.finished.set()
-
-    def _poll_size(self) -> None:
-        try:
-            size = os.path.getsize(self.capture_path)
-        except OSError:
-            return
-        if size > self.size:
-            now = time.monotonic()
-            self.size = size
-            self.last_growth_wall = now
-            if self.first_data_wall is None:
-                self.first_data_wall = now
-                self.data_started.set()
 
     def _graceful_stop(self, proc: subprocess.Popen) -> None:
         """``q`` → interrupt ×2 → terminate → kill (each step bounded)."""
@@ -1162,6 +1289,7 @@ class FrameMeta:
     time_sec: float                 # (index-1)/fps on the normalized timeline
     duplicate: bool                 # repeat of the previous frame (gap fill)
     source_time_sec: Optional[float]  # epoch-relative time of the decoded frame used
+    arrival: Optional[float] = None   # monotonic time its data reached the EAE
 
 
 class _FrameWriter(threading.Thread):
@@ -1245,12 +1373,15 @@ class StreamVideoSource:
         self.size_changes: List[Dict[str, Any]] = []
         self.normalizer: Optional[CfrNormalizer] = None
         self.writer: Optional[_FrameWriter] = None
-        self._decoded_iter: Optional[Iterator[Tuple[Optional[float], np.ndarray]]] = None
-        self._probe_buffer: List[Tuple[Optional[float], np.ndarray]] = []
+        self._decoded_iter: Optional[Iterator[Tuple[Optional[float], np.ndarray, Optional[float]]]] = None
+        self._probe_buffer: List[Tuple[Optional[float], np.ndarray, Optional[float]]] = []
         self.delivered = 0
         self.eof = False
 
-    def _decode_iter(self) -> Iterator[Tuple[Optional[float], np.ndarray]]:
+    def _decode_iter(self) -> Iterator[Tuple[Optional[float], np.ndarray, Optional[float]]]:
+        """Decoded frames as ``(time, image, arrival)``: ``arrival`` is when the
+        packet's bytes reached the EAE (its demux position in the capture; the
+        reader's position when the demuxer gives none)."""
         import av
 
         next_t: Optional[float] = None
@@ -1262,13 +1393,16 @@ class StreamVideoSource:
             except av.error.FFmpegError:
                 self.decode_errors += 1
                 continue
+            pos = packet.pos if packet.pos is not None and packet.pos >= 0 else (
+                self.reader.bytes_read if self.reader is not None else None)
+            arrival = self.recorder.arrival_of(pos) if frames else None
             for fr in frames:
                 t = float(fr.time) if fr.time is not None else next_t
                 step = 1.0 / (self.fps or self.fallback_fps or 30.0)
                 next_t = (t + step) if t is not None else None
                 img = fr.to_ndarray(format="bgr24")
                 self.decoded += 1
-                yield t, img
+                yield t, img, arrival
         self.eof = True
 
     def probe(self) -> Dict[str, Any]:
@@ -1294,8 +1428,8 @@ class StreamVideoSource:
         self.codec = self.stream.codec_context.name
         self._decoded_iter = self._decode_iter()
         first_t: Optional[float] = None
-        for t, img in self._decoded_iter:
-            self._probe_buffer.append((t, img))
+        for t, img, arrival in self._decoded_iter:
+            self._probe_buffer.append((t, img, arrival))
             if first_t is None and t is not None:
                 first_t = t
             if len(self._probe_buffer) >= FPS_PROBE_MAX_FRAMES:
@@ -1320,7 +1454,7 @@ class StreamVideoSource:
         self.fps, self.fps_source, self.fps_details = decide_frame_rate(
             override=self.settings.frame_rate,
             metadata_rates=meta_rates,
-            frame_times=[t for t, _ in self._probe_buffer],
+            frame_times=[t for t, _img, _a in self._probe_buffer],
             fallback=self.fallback_fps,
         )
         h, w = self._probe_buffer[0][1].shape[:2]
@@ -1338,7 +1472,7 @@ class StreamVideoSource:
         # placed relative to it.
         first_t = self._probe_buffer[0][0]
         if first_t is None:
-            first_t = next((t for t, _ in self._probe_buffer if t is not None), 0.0)
+            first_t = next((t for t, _img, _a in self._probe_buffer if t is not None), 0.0)
         self.epoch = float(first_t)
         self.timeline.set_epoch(self.epoch)
         self.normalizer = CfrNormalizer(self.fps, max_gap_fill_sec=self.settings.max_gap_fill_sec)
@@ -1376,23 +1510,26 @@ class StreamVideoSource:
             self.probe()
         assert self.normalizer is not None and self._decoded_iter is not None
 
-        def _source() -> Iterator[Tuple[Optional[float], np.ndarray]]:
+        def _source() -> Iterator[Tuple[Optional[float], np.ndarray, Optional[float]]]:
             buffered, self._probe_buffer = self._probe_buffer, []
             yield from buffered
             yield from self._decoded_iter
 
         fps = float(self.fps or 30.0)
         last_t: Optional[float] = None
-        for t, img in _source():
+        for t, img, arrival in _source():
             if t is None:
                 t = (last_t + 1.0 / fps) if last_t is not None else self.epoch or 0.0
             last_t = t
             img = self._fit(img)
-            for slot, item, dup, src_t in self.normalizer.push(t - float(self.epoch or 0.0), img):
+            for slot, item, dup, src_t in self.normalizer.push(t - float(self.epoch or 0.0),
+                                                                 (img, arrival)):
+                frame, frame_arrival = item
                 self.delivered += 1
                 if self.writer is not None:
-                    self.writer.write(item)
-                yield slot + 1, item, FrameMeta(slot + 1, slot / fps, dup, round(src_t, 6))
+                    self.writer.write(frame)
+                yield slot + 1, frame, FrameMeta(slot + 1, slot / fps, dup, round(src_t, 6),
+                                                 frame_arrival)
         self.normalizer.finish()
 
     def close(self) -> None:
@@ -1434,11 +1571,13 @@ class StreamVideoSource:
 class StreamIngest:
     """One stream session: recorder + audio follower + video source.
 
-    Lifecycle: ``start()`` (as early as possible — before models load) →
-    ``probe()`` (blocks until the stream arrives; fixes fps/size/epoch) →
-    iterate ``frames()`` in the vision loop, read audio via
-    ``audio_source()`` → ``request_stop(reason)`` → ``finalize(n)``. ``close()``
-    is idempotent and safe in ``finally`` blocks.
+    Lifecycle: ``start()`` (as early as possible — before models load; the
+    recorder listens and keeps only a pre-roll) → ``begin()`` (the instructor's
+    first start press: recording starts) → ``probe()`` (blocks until the
+    stream arrives; fixes fps/size/epoch) → iterate ``frames()`` in the vision
+    loop, read audio via ``audio_source()`` → ``end_at(t)`` (the last stop
+    press) / ``request_stop(reason)`` → ``finalize(n)``. ``close()`` is
+    idempotent and safe in ``finally`` blocks.
     """
 
     def __init__(self, url: str, output_dir: str, basename: str, config: Optional[Dict[str, Any]] = None) -> None:
@@ -1492,8 +1631,31 @@ class StreamIngest:
             logger.info("Receiving %s → %s", redact_url(self.url), self.capture_path)
         return self
 
-    def probe(self) -> Dict[str, Any]:
+    def begin(self) -> None:
+        """Start recording (from ``stream_preroll_sec`` before now)."""
         self.start()
+        self.recorder.begin()
+
+    def end_at(self, wall: float) -> None:
+        """Stop recording after the video received by ``wall`` (monotonic)."""
+        self.recorder.end_at(wall)
+
+    def status(self) -> Dict[str, Any]:
+        rec = self.recorder
+        out: Dict[str, Any] = {
+            "title": self.basename,
+            "receiving": rec.receiving,
+            "recording": rec.recording.is_set(),
+            "recorded_mb": round(rec.size / 1e6, 1),
+        }
+        if rec.last_rx_wall is not None:
+            out["seconds_since_data"] = round(time.monotonic() - rec.last_rx_wall, 1)
+        return out
+
+    def probe(self) -> Dict[str, Any]:
+        # Reading the stream means recording it (the session normally began
+        # at the start press already; without one this would wait forever).
+        self.begin()
         if self.probe_info is None:
             self.probe_info = self.video.probe()
             logger.info(
@@ -1603,11 +1765,14 @@ class StreamIngest:
     def report(self, processed_frames: int, mux_info: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         rec = self.recorder
         fps = self.fps or 0.0
-        base = rec.started_wall or 0.0
+        base = rec.begin_wall or rec.started_wall or 0.0
         return {
-            "schema_version": "1.0",
+            "schema_version": "1.1",
             "source_url": redact_url(self.url),
             "started_at": self.started_at,
+            "waited_for_start_sec": (round(rec.begin_wall - rec.started_wall, 3)
+                                     if rec.begin_wall and rec.started_wall else None),
+            "preroll_bytes": rec.preroll_bytes,
             "wait_for_first_data_sec": (round(rec.first_data_wall - base, 3)
                                         if rec.first_data_wall else None),
             "receive_wall_sec": (round((rec.ended_wall or time.monotonic()) - (rec.first_data_wall or base), 3)
@@ -1631,10 +1796,13 @@ class StreamIngest:
             },
             "mux": mux_info,
             "settings": {
+                "max_wait_sec": self.settings.max_wait_sec,
+                "preroll_sec": self.settings.preroll_sec,
                 "connect_timeout_sec": self.settings.connect_timeout_sec,
                 "idle_timeout_sec": self.settings.idle_timeout_sec,
                 "max_duration_sec": self.settings.max_duration_sec,
                 "max_after_entry_sec": self.settings.max_after_entry_sec,
+                "max_after_drill_end_sec": self.settings.max_after_drill_end_sec,
                 "max_gap_fill_sec": self.settings.max_gap_fill_sec,
                 "discontinuity_sec": self.settings.discontinuity_sec,
                 "frame_rate_override": self.settings.frame_rate,

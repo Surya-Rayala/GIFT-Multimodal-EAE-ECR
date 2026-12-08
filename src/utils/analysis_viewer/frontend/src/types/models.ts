@@ -293,7 +293,9 @@ export type FlagType =
   | 'pod_coverage'
   | 'pod_flagging'
   | 'drill_start'
-  | 'drill_end';
+  | 'drill_end'
+  /** Another "room clear" call heard: an alternative drill end. */
+  | 'drill_end_candidate';
 
 export type FlagRecord = {
   flag_id: string;
@@ -324,6 +326,8 @@ export type AnalysisOverrides = {
   schema_version: string;
   pod_frame_override: number | null;
   drill_end_override?: number | null;
+  /** Live streams: whose stop press ends a drill with no call heard. */
+  reference_instructor?: string | null;
   deleted_flag_ids: string[];
   pod_recompute_error?: string;
   drill_recompute_error?: string;
@@ -355,6 +359,38 @@ export type DrillWindow = {
   required_words: string[];
   /** 'instructor' after a drill-end adjustment (absent on engine output). */
   source?: string;
+  /** What the end rests on: 'speech' (the call), 'instructor_stop' (the
+   *  reference instructor's stop, no call heard), 'last_frame', or
+   *  'instructor' (set in the viewer). */
+  end_source?: string;
+  /** Live streams: the instructor whose stop ends a drill with no call. */
+  reference_instructor?: string | null;
+};
+
+/** One instructor button press of a live-stream session, placed on the
+ *  video (the frame that had arrived when the EAE received the press). */
+export type InstructorPress = {
+  instructor_id: string;
+  action: 'start' | 'stop' | string;
+  /** started | joined | stopped | ended | already_started | already_stopped
+   *  | not_started | after_end | unknown_action */
+  effect: string;
+  /** False for presses that changed nothing (repeats, stop before start). */
+  counted: boolean;
+  frame: number | null;
+  time_sec: number | null;
+  received_at: string;
+  gift_time_ms?: number | null;
+};
+
+export type SessionControl = {
+  session_id: string | null;
+  started_by: string[];
+  reference_instructor: string | null;
+  /** instructor_stop | ended_by_gift | stream_ended | max_* caps */
+  end_reason: string;
+  processed_frames: number;
+  presses: InstructorPress[];
 };
 
 export type TranscriptionWord = {
@@ -392,6 +428,8 @@ export type AnalysisSession = {
   artifacts: ArtifactsBlock;
   drill_window?: DrillWindow;
   transcription?: TranscriptionBlock;
+  /** Live streams only: the instructors' start/stop presses. */
+  session_control?: SessionControl;
   /**
    * Room boundary polygon in map-image pixel coordinates (the same space
    * the aux/map video frames are rendered in). Used by the wall-band

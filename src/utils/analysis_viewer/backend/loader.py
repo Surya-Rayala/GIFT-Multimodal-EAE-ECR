@@ -129,9 +129,22 @@ def _attach_drill_info_flags(data: Dict[str, Any]) -> None:
             "message": "Drill start detected from the tracker's first entry crossing.",
         })
     if end is not None and "drill_end_info" not in existing:
-        adjusted = dw.get("source") == "instructor"
-        uncertain = bool(dw.get("end_uncertain"))
-        suffix = " (instructor-adjusted)" if adjusted else (" (uncertain)" if uncertain else "")
+        source = dw.get("end_source")
+        ref = dw.get("reference_instructor")
+        if source == "instructor_stop":
+            suffix, message = (f" (at {ref}'s stop)",
+                               f"No 'room clear' call was heard; the drill ends at the stop "
+                               f"press of {ref} (the reference instructor). Adjust it if needed.")
+        elif dw.get("source") == "instructor":
+            suffix, message = (" (instructor-adjusted)",
+                               "Instructor-adjusted drill end; window-dependent metrics were "
+                               "recomputed.")
+        elif dw.get("end_uncertain"):
+            suffix, message = (" (uncertain)",
+                               "No 'room clear' call was heard; the drill ends at the last "
+                               "processed frame. Adjust it if needed.")
+        else:
+            suffix, message = ("", "Drill end located from the 'room clear' callout in the audio.")
         flags.insert(1 if start is not None else 0, {
             "flag_id": "drill_end_info",
             "metric_id": None,
@@ -141,12 +154,28 @@ def _attach_drill_info_flags(data: Dict[str, Any]) -> None:
             "frame": int(end),
             "time_sec": dw.get("end_time_sec", int(end) / fps),
             "title": f"Drill end · frame {end}{suffix}",
-            "message": (
-                "Instructor-adjusted drill end; window-dependent metrics were recomputed."
-                if adjusted else
-                "Drill end located from the 'room clear' callout in the audio."
-            ),
+            "message": message,
         })
+    # Every other "room clear" call heard is an alternative end.
+    at = 2 if start is not None else 1
+    for i, cand in enumerate(dw.get("candidates") or []):
+        frame = cand.get("end_frame") if isinstance(cand, dict) else None
+        flag_id = f"drill_end_call_{i + 1}"
+        if frame is None or end is None or int(frame) == int(end) or flag_id in existing:
+            continue
+        flags.insert(at, {
+            "flag_id": flag_id,
+            "metric_id": None,
+            "linked_item_id": None,
+            "type": "drill_end_candidate",
+            "severity": "info",
+            "frame": int(frame),
+            "time_sec": int(frame) / fps,
+            "title": f"Other 'room clear' call · frame {frame}",
+            "message": f'"{(cand.get("text") or "").strip()}" - use it as the drill end if it '
+                       "is the right one.",
+        })
+        at += 1
 
 
 def _attach_run_info(json_path: str, data: Dict[str, Any]) -> None:

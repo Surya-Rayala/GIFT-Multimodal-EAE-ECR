@@ -1,7 +1,14 @@
 import argparse
 import logging
+from socketserver import ThreadingMixIn
 from xmlrpc.server import SimpleXMLRPCServer
 from src.processing_engine import ProcessingEngine
+
+
+class ThreadedXMLRPCServer(ThreadingMixIn, SimpleXMLRPCServer):
+    """Answers each call on its own thread, so instructor presses and status
+    polls are handled while ``mt_initialize`` runs."""
+    daemon_threads = True
 
 
 def getargs():
@@ -22,8 +29,7 @@ def main():
     logging.basicConfig(format='[%(levelname)s] %(asctime)s : %(message)s', level=log_level)
 
     # Start the XML RPC server on local host at the port specified via command line args
-    server = SimpleXMLRPCServer(("localhost", args.port))
-    server.logRequests = 0
+    server = ThreadedXMLRPCServer(("localhost", args.port), logRequests=False)
 
     # Instantiate the class used for this server instance:
     server.register_instance(ProcessingEngine(args.force_transcode))

@@ -70,7 +70,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useSessionStore } from '@/stores/session';
 import { usePlaybackStore } from '@/stores/playback';
 import { useUIStore } from '@/stores/ui';
-import type { TimelineItem } from '@/types/models';
+import { hexToInt, instructorColor, instructorOrder } from '@/theme/tokens';
+import type { InstructorPress, TimelineItem } from '@/types/models';
 import {
   TimelineScene,
   type HoverPayload,
@@ -160,7 +161,8 @@ const visibleRange = computed(() => {
   if (playback.mode === 'original') return { start: 0, end: total };
   const dw = session.session.drill_window;
   if (!dw) return { start: 0, end: total };
-  return { start: dw.start_frame, end: dw.end_frame };
+  // The artifact videos run past the drill end to the last processed frame.
+  return { start: dw.start_frame, end: Math.max(dw.end_frame, total) };
 });
 
 const rangeLabel = computed(() => {
@@ -245,7 +247,38 @@ function pushData(): void {
       : null,
     totalFrames: session.session.video.total_frames,
     metricIds: session.session.metrics.map((m) => m.metric_id),
+    presses: pressMarks(),
+    alternativeEnds: session.session.flags
+      .filter((f) => f.type === 'drill_end_candidate' && f.frame != null)
+      .map((f) => ({ flagId: f.flag_id, frame: f.frame as number })),
   });
+}
+
+// Live streams: the shown instructors' presses ("press_<index>" ids).
+function pressMarks() {
+  const c = session.session?.session_control;
+  if (!c) return [];
+  const order = instructorOrder(c.started_by, c.presses);
+  return c.presses.flatMap((p, i) =>
+    p.frame == null || ui.hiddenInstructors.includes(p.instructor_id)
+      ? []
+      : [{
+          id: `press_${i}`,
+          action: p.action,
+          frame: p.frame,
+          color: hexToInt(instructorColor(order.indexOf(p.instructor_id))),
+          counted: p.counted,
+        }],
+  );
+}
+
+function pressTooltipLabel(id: string): string | null {
+  const p: InstructorPress | undefined =
+    session.session?.session_control?.presses[Number(id.replace('press_', ''))];
+  if (!p) return null;
+  const t = p.time_sec != null ? ` · ${p.time_sec.toFixed(2)}s` : '';
+  const note = p.counted ? '' : ' · not counted';
+  return `${p.instructor_id}: ${p.action} · frame ${p.frame}${t}${note}`;
 }
 
 // Threshold (px from top of timeline div) below which the tooltip flips
@@ -263,7 +296,9 @@ function updateTooltip(payload: HoverPayload): void {
       ? itemTooltipLabel(session.itemById.get(payload.id))
       : payload.kind === 'flag'
         ? flagTooltipLabel(payload.id)
-        : drillTooltipLabel(payload.id);
+        : payload.kind === 'press'
+          ? pressTooltipLabel(payload.id)
+          : drillTooltipLabel(payload.id);
   if (!label) {
     tooltip.value = null;
     return;
@@ -332,6 +367,7 @@ function drillTooltipLabel(id: string): string | null {
 }
 
 watch(() => session.session, pushData);
+watch(() => [...ui.hiddenInstructors], pushData);
 watch(visibleRange, (range) => {
   scene?.setRange(range.start, range.end);
 });

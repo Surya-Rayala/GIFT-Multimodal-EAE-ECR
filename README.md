@@ -16,7 +16,9 @@ Python integration engine for processing session videos using metadata in a `.vm
 - [Config file](#config-file-spaceenvironment-metadata)
 - [Running the engine](#running-the-engine-backend)
 - [Running locally](#running-the-local-engine-without-gift)
-- [Live stream input (MPEG-TS over UDP, GoPro, …)](STREAMING.md)
+- [Live streams & instructor start/stop](#live-streams--instructor-startstop)
+  - [Stream input details (MPEG-TS over UDP, GoPro, …)](STREAMING.md)
+  - [GIFT API (XML-RPC calls)](GIFT_API.md)
 - [POD establishment & orientation metrics](#pod-establishment--orientation-metrics)
 
 ## Requirements
@@ -678,6 +680,10 @@ If you reorganize folders, update these paths accordingly.
 - `stay_along_wall_pWall`: sensitivity/threshold for the `STAY_ALONG_WALL` metric (higher is typically stricter wall adherence).
 - `pod_sector_angle_degrees` (default `20`): full apex angle of each member's sector-of-fire triangle for the POD orientation metrics (`POD_SECTOR_COVERAGE` / `POD_MUTUAL_FACING`). This is deliberately the **only** POD-orientation knob — pause detection and orientation estimation are fully automatic (see [POD establishment & orientation metrics](#pod-establishment--orientation-metrics)).
 
+##### Live streams
+
+- `stream_max_wait_sec`, `stream_preroll_sec`, `stream_connect_timeout_sec`, `stream_idle_timeout_sec`, `stream_max_after_drill_end_sec`, `stream_max_after_entry_sec`, `stream_max_duration_sec`: waiting for the instructor's start press and the limits that end a session nobody stops. See [Live streams & instructor start/stop](#config-keys).
+
 ##### Gaze keypoints
 
 - `gaze_keypoint_map`: mapping of named facial keypoints to indices (Halpe26 indices are commonly used).
@@ -699,6 +705,9 @@ python run_engine.py [options]
 ```
 
 Once started, the engine listens for **XMLRPC** traffic on the specified port to begin processing.
+
+- GIFT starts a session with `mt_initialize`. For live streams the instructors' tablet buttons then reach the engine as `instructor_start` / `instructor_stop` calls while the session runs (each call is answered on its own thread). See [Live streams & instructor start/stop](#live-streams--instructor-startstop) and [GIFT_API.md](GIFT_API.md).
+- One session at a time: a second `mt_initialize` while one is running returns `"busy"`.
 
 #### Arguments
 
@@ -748,6 +757,9 @@ python run_engine_local.py <path/to/session.vmeta.xml> [options]
 - `-o`, `--output_path` (str, default: `output/`)
   - This run's output folder — all artifacts (incl. `RunInfo.json`) are written flat into it. Give each run its own folder (e.g. `output/run1/`) so they sit as siblings under one parent for Compare.
 
+- `--control-port` (int, live streams only)
+  - Wait for instructor start/stop presses sent to this port (with `tools/stream_sim/instructor.py`) instead of starting at once. Without it, a live stream is analyzed as soon as it arrives.
+
 #### Notes
 
 - For legal reasons, example `.vmeta.xml` files are not included in the repository.
@@ -796,7 +808,105 @@ python run_engine_local.py input/test.vmeta.xml --verbose
 
 # Force transcode and write this run's outputs into its own folder
 python run_engine_local.py input/test.vmeta.xml --force_transcode --output_path ./output/run1/
+
+# Live stream, started and stopped by hand (see the next section)
+python run_engine_local.py input/stream-run1.vmeta.xml -o output/run1_live --control-port 8765
 ```
+
+### Live streams & instructor start/stop
+
+A vmeta whose `location` is a stream URL (e.g. GIFT's `udp://127.0.0.1:1234?pkt_size=1316`) is analyzed **live**, and the instructors start and stop the analysis from their tablets through GIFT.
+
+#### How a session runs (in plain English)
+
+1. **GIFT calls `mt_initialize`.** The engine loads its models and listens to every stream of the session, but analyzes nothing yet. It can wait like this for hours at almost no cost.
+2. **An instructor presses start.** The analysis begins, including the last 10 s before the press, so an entry right at the press is not missed. Every camera of the session starts together.
+3. **More instructors can join.** Anyone may press start to observe the same drill; it stays one session.
+4. **Every instructor who pressed start presses stop.** The analysis ends at the last of these stops, using the video that had arrived when that press reached the engine. A stop from someone who never pressed start, or a repeated press, is recorded but changes nothing.
+5. **The results are computed** and `mt_initialize` returns `"ready"`.
+
+#### Where the drill ends
+
+- **"Room clear" heard:** the first call is the drill end. The metrics are computed there, exactly as if processing had stopped at that frame.
+- **Processing goes on after the call** until the last stop. This lets the instructor move the drill end later (or earlier) in the Analysis Viewer, and later "room clear" calls are offered as alternative ends.
+- **No call heard:** the drill ends at the **reference instructor's** stop press and is marked *uncertain*. By default the reference is the instructor who pressed start first, and the Analysis Viewer can choose another.
+
+#### If nobody presses a button
+
+| Situation | What happens |
+|---|---|
+| Nobody presses start within `stream_max_wait_sec` (4 h) | session cancelled, no results (`"cancelled"`) |
+| Nobody presses stop, "room clear" was heard | ends `stream_max_after_drill_end_sec` (120 s) after the call |
+| Nobody presses stop, no "room clear" | ends `stream_max_after_entry_sec` (600 s) after the first entry |
+| The stream stops arriving | ends after `stream_idle_timeout_sec` (15 s) of silence |
+| Very long session | ends after `stream_max_duration_sec` (1 h) of stream |
+| GIFT calls `end_session()` | before the start: cancelled; after it: ends now, with results |
+
+#### Config keys
+
+Put these as **top-level keys in the room config JSON** (the file the vmeta's `space_metadata_file` points to, e.g. `config.json`). All are optional; a missing key uses the default. The Config Builder has them under *Advanced → Live stream*.
+
+```json
+{
+  "stream_max_wait_sec": 14400,
+  "stream_preroll_sec": 10,
+  "stream_connect_timeout_sec": 120,
+  "stream_idle_timeout_sec": 15,
+  "stream_max_after_drill_end_sec": 120,
+  "stream_max_after_entry_sec": 600,
+  "stream_max_duration_sec": 3600
+}
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `stream_max_wait_sec` | 14400 | How long to wait for the first start press before cancelling. |
+| `stream_preroll_sec` | 10 | Seconds of video kept from before the first start press. |
+| `stream_connect_timeout_sec` | 120 | After the start press, how long to wait for the stream's video to arrive. |
+| `stream_idle_timeout_sec` | 15 | No data for this long means the stream has ended. |
+| `stream_max_after_drill_end_sec` | 120 | With no stop press: how long to keep processing after "room clear". |
+| `stream_max_after_entry_sec` | 600 | With no stop press and no "room clear": how long after the first entry. |
+| `stream_max_duration_sec` | 3600 | Upper limit on the analyzed stream time. |
+
+Network and repair knobs (`stream_frame_rate`, `calibration_frame_size`, `stream_input_options`, `stream_keep_capture`, …) are listed in [STREAMING.md](STREAMING.md#config-keys-room-json-all-optional).
+
+#### Try it without GIFT
+
+Copy a session vmeta (e.g. `input/run1.vmeta.xml` to `input/stream-run1.vmeta.xml`) and set its `<location>` to `udp://127.0.0.1:1234?pkt_size=1316`. Then:
+
+```bash
+# terminal 1: the engine, armed and waiting for presses on port 8765
+python run_engine_local.py input/stream-run1.vmeta.xml -o output/run1_live --control-port 8765
+
+# terminal 2: send a recorded video as a live stream (the way GIFT does)
+ffmpeg -re -i input/Videos/Iguana/3-TrimmedV2.mp4 -map 0:v:0 -map 0:a:0 \
+  -c:v libx264 -preset veryfast -crf 20 -c:a aac -b:a 128k \
+  -f mpegts "udp://127.0.0.1:1234?pkt_size=1316"
+
+# terminal 3: the instructor buttons
+python tools/stream_sim/instructor.py start alice --port 8765
+python tools/stream_sim/instructor.py status --port 8765
+python tools/stream_sim/instructor.py stop alice --port 8765
+```
+
+Or script all of it in one command (presses in seconds after the video starts):
+
+```bash
+python tools/stream_sim/run_scenario.py --name two_instructors --out output/stream_sim \
+  --source input/Videos/Iguana/3-TrimmedV2.mp4 --vmeta input/run1.vmeta.xml \
+  --press "12:start:alice,14:start:bob,36:stop:alice,41:stop:bob"
+```
+
+#### What you get
+
+Everything a recorded video produces, plus:
+
+- `{title}.mp4`: the analyzed stream as a normal video; the artifact videos run to the last analyzed frame.
+- `session_control` in `{title}_Analysis.json`: every press, the frame it marks, its effect, and why the session ended.
+- `{title}_StreamReport.json` / `{title}_StreamCapture.ts`: what arrived and how it was repaired, and the raw received stream.
+- `{title}_TrackerOutput_AfterDrillEnd.json` / `{title}_PositionCache_AfterDrillEnd.txt`: the frames after the drill end, used only when the end is moved later in the viewer.
+
+See [STREAMING.md](STREAMING.md) for how streams are received and repaired, and [GIFT_API.md](GIFT_API.md) for the exact calls GIFT makes.
 
 ## POD establishment & orientation metrics
 
@@ -836,5 +946,7 @@ python -m src.orientation output/output1 --sector-angle 25
 All adjustments live in the flag list (each info flag row carries its action) and are stored in a sidecar `{base}_AnalysisOverrides.json` next to the engine's Analysis.json — the engine output itself is never modified, and every adjustment recomputes the affected scores live from the run caches:
 
 - **POD establishment** — *Adjust* (or *Set…* on uncertain runs) enters a drag/tap marker mode on the timeline against the original video; confirming recomputes sectors and both POD scores at the chosen frame.
-- **Drill end** — *Adjust* moves the drill-end mark; every window-dependent metric (entry metrics, wall, POD) recomputes, with validation (end must be after start) and an explicit warning when the new end invalidates the established POD.
+- **Drill end** — *Adjust* moves the drill-end mark, earlier or later (processing continues past the detected end); every window-dependent metric (entry metrics, wall, POD) recomputes, with validation (end must be after start) and an explicit warning when the new end invalidates the established POD. While adjusting, the mark snaps to instructor stop presses and other "room clear" calls.
+- **Other "room clear" calls** — each later call heard appears as an info flag (and a hollow diamond on the timeline) with *Use as end*.
+- **Instructors (live streams)** — the *Instructors* list shows each instructor's start/stop presses (click to seek; repeated or uncounted presses are dashed) with a checkbox to show/hide their markers on the timeline's *Instructors* lane. *End here* sets the drill end to that instructor's stop. The *reference* choice says whose stop ends a drill in which no "room clear" was heard; changing it moves such an end to that instructor's stop (*Reset* returns to the instructor who pressed start first).
 - **Flag deletion** — any violation flag can be deleted into a restorable bin; the owning metric's score is re-derived with that violation ignored (each metric has its own ignore semantics), and restoring reverts it.

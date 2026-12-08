@@ -43,7 +43,7 @@ import {
   metricColorInt,
 } from '@/theme/tokens';
 
-export type HoverKind = 'item' | 'flag' | 'drill';
+export type HoverKind = 'item' | 'flag' | 'drill' | 'press';
 
 export type HoverPayload = {
   kind: HoverKind;
@@ -86,6 +86,20 @@ export type TimelineSceneData = {
   /** Metric ids present in the session — rows are only laid out for these,
    *  so legacy sessions without e.g. POD metrics don't render empty rows. */
   metricIds?: string[];
+  /** Live streams: the instructors' presses to show (already filtered). */
+  presses?: PressMark[];
+  /** Other "room clear" calls: alternative drill ends (their flag ids). */
+  alternativeEnds?: Array<{ flagId: string; frame: number }>;
+};
+
+export type PressMark = {
+  /** Hover id (resolved back to the press by the Vue side). */
+  id: string;
+  action: string;
+  frame: number;
+  color: number;
+  /** False for presses that changed nothing: drawn hollow. */
+  counted: boolean;
 };
 
 const COLOR = {
@@ -171,6 +185,11 @@ const TRACK_TO_ENTRY_GAP = 8;
 const ENTRY_RADIUS = 4;
 const ENTRY_TO_DRILL_GAP = 14;
 const DRILL_DIAMOND = 7;
+const DRILL_TO_PRESS_GAP = 18;
+const PRESS_SIZE = 5;
+// Drill-end adjust: the dragged end snaps to a stop press or an alternative
+// call this close (px).
+const SNAP_PX = 6;
 const BOTTOM_PADDING = 10;
 
 const BAR_HEIGHT = 6;
@@ -196,6 +215,8 @@ type ComputedLayout = {
   trackY: number;
   entryY: number;
   drillY: number;
+  /** Instructor press lane (below the drill markers; streams only). */
+  pressY: number;
   totalHeight: number;
 };
 
@@ -210,6 +231,7 @@ export class TimelineScene {
   private readonly flagsLayer = new Container();
   private readonly podLayer = new Container();
   private readonly drillMarkersLayer = new Container();
+  private readonly pressLayer = new Container();
   // Drawn above the markers: a persistent ring around the selected event.
   private readonly selectionLayer = new Container();
   private readonly playhead = new Graphics();
@@ -221,6 +243,8 @@ export class TimelineScene {
   private items: TimelineItem[] = [];
   private flagsList: FlagRecord[] = [];
   private drillWindow: TimelineSceneData['drillWindow'] = null;
+  private presses: PressMark[] = [];
+  private alternativeEnds: Array<{ flagId: string; frame: number }> = [];
   private totalFrames = 1;
   private rangeStart = 0;
   private rangeEnd = 1;
@@ -295,6 +319,7 @@ export class TimelineScene {
     this.root.addChild(this.flagsLayer);
     this.root.addChild(this.podLayer);
     this.root.addChild(this.drillMarkersLayer);
+    this.root.addChild(this.pressLayer);
     this.root.addChild(this.selectionLayer);
     this.root.addChild(this.playhead);
 
@@ -330,6 +355,8 @@ export class TimelineScene {
     this.items = data.items;
     this.flagsList = data.flags;
     this.drillWindow = data.drillWindow;
+    this.presses = data.presses ?? [];
+    this.alternativeEnds = data.alternativeEnds ?? [];
     this.totalFrames = Math.max(1, data.totalFrames);
     this.presentMetricIds = data.metricIds ? new Set(data.metricIds) : null;
     // Rebuild the flag→item index used to gate segment-bar rendering.
@@ -484,6 +511,7 @@ export class TimelineScene {
       trackY,
       entryY,
       drillY,
+      pressY: drillY + DRILL_TO_PRESS_GAP,
       totalHeight: drillY + DRILL_DIAMOND + BOTTOM_PADDING,
     };
   }
@@ -572,9 +600,11 @@ export class TimelineScene {
     const trackY = cursor + TRACK_GAP;
     const entryY = trackY + TRACK_HEIGHT + TRACK_TO_ENTRY_GAP;
     const drillY = entryY + ENTRY_TO_DRILL_GAP;
-    const totalHeight = drillY + DRILL_DIAMOND + BOTTOM_PADDING;
+    const pressY = drillY + DRILL_TO_PRESS_GAP;
+    const totalHeight =
+      (this.presses.length ? pressY + PRESS_SIZE : drillY + DRILL_DIAMOND) + BOTTOM_PADDING;
 
-    return { positions, flagYByFlagId, trackY, entryY, drillY, totalHeight };
+    return { positions, flagYByFlagId, trackY, entryY, drillY, pressY, totalHeight };
   }
 
   /**
@@ -648,6 +678,7 @@ export class TimelineScene {
     this.drawFlags();
     this.drawPodMarker();
     this.drawDrillMarkers();
+    this.drawPresses();
     this.drawSelection();
     this.drawPlayhead();
     this.callbacks.onLayoutChanged?.(this.buildMetricLabels());
@@ -792,6 +823,15 @@ export class TimelineScene {
         color: metricColor(metricId),
         startY: pos.startY,
         height: totalRows * ROW_HEIGHT,
+      });
+    }
+    if (this.presses.length) {
+      out.push({
+        metricId: '__instructors',
+        name: 'Instructors',
+        color: '#94a3b8',
+        startY: this.layout.pressY - ROW_HEIGHT / 2,
+        height: ROW_HEIGHT,
       });
     }
     return out;
@@ -1115,6 +1155,94 @@ export class TimelineScene {
       }
       this.drillMarkersLayer.addChild(end);
     }
+
+    // Other "room clear" calls: small hollow diamonds (alternative ends).
+    for (const alt of this.alternativeEnds) {
+      if (!this.inRange(alt.frame) || alt.frame === dw.end_frame) continue;
+      const g = this.makeDiamond(DRILL_DIAMOND - 2, COLOR.drillStart, true);
+      g.alpha = 0.8;
+      g.y = y;
+      g.x = this.edgeX(alt.frame);
+      g.hitArea = drillHit;
+      this.attachSnapTarget(g, alt.flagId, alt.frame, 'flag');
+      this.regCircle(alt.flagId, this.edgeX(alt.frame), y, DRILL_DIAMOND);
+      this.drillMarkersLayer.addChild(g);
+    }
+  }
+
+  /** Instructor presses: start = right-pointing triangle, stop = square,
+   *  in the instructor's colour; hollow when the press changed nothing. */
+  private drawPresses(): void {
+    this.pressLayer.removeChildren();
+    const y = this.layout.pressY;
+    const s = PRESS_SIZE;
+    const hit = new Rectangle(-s - 4, -s - 4, (s + 4) * 2, (s + 4) * 2);
+    for (const p of this.presses) {
+      if (!this.inRange(p.frame)) continue;
+      const g = new Graphics();
+      if (p.action === 'start') g.poly([-s, -s, s, 0, -s, s]);
+      else g.rect(-s + 1, -s + 1, (s - 1) * 2, (s - 1) * 2);
+      if (p.counted) g.fill({ color: p.color }).stroke({ color: COLOR.outline, width: 1 });
+      else g.stroke({ color: p.color, width: 1.5, alpha: 0.7 });
+      g.x = this.edgeX(p.frame);
+      g.y = y;
+      g.hitArea = hit;
+      this.attachSnapTarget(g, p.id, p.frame, 'press', p.action === 'stop' && p.counted);
+      this.pressLayer.addChild(g);
+    }
+  }
+
+  /**
+   * Press markers and alternative calls: a click seeks (alternative calls
+   * select their flag); while the drill end is being adjusted, a click on a
+   * stop press or an alternative call places the end there.
+   */
+  private attachSnapTarget(
+    g: Graphics,
+    id: string,
+    frame: number,
+    kind: HoverKind,
+    snaps = true,
+  ): void {
+    g.eventMode = 'static';
+    g.cursor = 'pointer';
+    g.on('pointerdown', (ev: FederatedPointerEvent) => {
+      ev.stopPropagation();
+      if (this.podAdjust != null) {
+        if (this.podAdjust.kind === 'drill_end' && snaps) {
+          this.setAdjustPreview(this.clampAdjustFrame(frame));
+        }
+        return;
+      }
+      if (kind === 'flag') this.callbacks.onFlagClicked?.(id);
+      else this.callbacks.onEmptyClicked?.(frame);
+    });
+    g.on('pointerover', (ev: FederatedPointerEvent) => {
+      this.callbacks.onHover?.({ kind, id, clientX: ev.client.x, clientY: ev.client.y });
+    });
+    g.on('pointerout', () => this.callbacks.onHover?.(null));
+  }
+
+  /** Drill-end adjust: frames the end snaps to (stop presses, other calls). */
+  private snapFrames(): number[] {
+    return [
+      ...this.presses.filter((p) => p.action === 'stop' && p.counted).map((p) => p.frame),
+      ...this.alternativeEnds.map((a) => a.frame),
+    ];
+  }
+
+  private snapAdjustFrame(frame: number): number {
+    if (this.podAdjust?.kind !== 'drill_end') return frame;
+    let best = frame;
+    let bestPx = SNAP_PX + 1;
+    for (const f of this.snapFrames()) {
+      const px = Math.abs(f - frame) * this.pixelsPerFrame;
+      if (px <= SNAP_PX && px < bestPx) {
+        best = f;
+        bestPx = px;
+      }
+    }
+    return this.clampAdjustFrame(best);
   }
 
   private makeDiamond(size: number, color: number, hollow: boolean): Graphics {
@@ -1242,7 +1370,9 @@ export class TimelineScene {
     // autoDensity keeps CSS px == stage px, so canvas-local x maps directly.
     const localX = ev.clientX - rect.left;
     this.setAdjustPreview(
-      this.clampAdjustFrame(this.rangeStart + Math.round(localX / this.pixelsPerFrame)),
+      this.snapAdjustFrame(
+        this.clampAdjustFrame(this.rangeStart + Math.round(localX / this.pixelsPerFrame)),
+      ),
     );
   };
 
@@ -1262,7 +1392,7 @@ export class TimelineScene {
         const dx = ev.client.x - down.x;
         const dy = ev.client.y - down.y;
         if (Math.hypot(dx, dy) <= TAP_TOLERANCE_PX) {
-          this.setAdjustPreview(this.clampAdjustFrame(down.frame));
+          this.setAdjustPreview(this.snapAdjustFrame(this.clampAdjustFrame(down.frame)));
         }
       }
       return;

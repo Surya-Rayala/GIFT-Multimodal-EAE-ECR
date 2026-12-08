@@ -69,6 +69,15 @@ export const useUIStore = defineStore('ui', () => {
     podAdjustFrame.value = null;
   }
 
+  // Live streams: instructors whose presses are hidden on the timeline
+  // (not persisted: instructor ids differ per session).
+  const hiddenInstructors = ref<string[]>([]);
+
+  function setInstructorVisible(id: string, visible: boolean): void {
+    const rest = hiddenInstructors.value.filter((x) => x !== id);
+    hiddenInstructors.value = visible ? rest : [...rest, id];
+  }
+
   function setMetricVisibility(metricId: string, visible: boolean): void {
     metricVisibility.value = { ...metricVisibility.value, [metricId]: visible };
   }
@@ -110,6 +119,8 @@ export const useUIStore = defineStore('ui', () => {
     podAdjustKind,
     enterPodAdjust,
     exitPodAdjust,
+    hiddenInstructors,
+    setInstructorVisible,
     setMetricVisibility,
     isMetricVisible,
     toggleRightCollapsed,
