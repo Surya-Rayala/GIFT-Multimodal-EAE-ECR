@@ -1,6 +1,6 @@
 """Shared portable-Node bootstrap for the Tauri + Vue desktop viewers.
 
-The three desktop tools — ``scaled_point_viewer``, ``config_builder``, and
+The three desktop tools — ``map_markers``, ``config_builder``, and
 ``analysis_viewer`` — are Tauri + Vue apps whose frontends need Node.js to
 build. Rather than making Node a manual prerequisite, this module gives every
 launcher a single ``prepare_runtime()`` call that:
@@ -252,15 +252,35 @@ def prepare_runtime(label: str) -> Dict[str, object]:
     return {"env": env, "npm": str(npm_path), "node_bin_dir": str(bin_dir)}
 
 
+def _missing_workspace_links(node_modules: Path) -> list:
+    """Workspace package names with no link under ``node_modules``."""
+    import json
+
+    try:
+        root = json.loads((REPO_ROOT / "package.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    missing = []
+    for ws in root.get("workspaces") or []:
+        try:
+            name = json.loads((REPO_ROOT / ws / "package.json").read_text(encoding="utf-8")).get("name")
+        except (OSError, ValueError):
+            continue
+        if name and not (node_modules / name).exists():  # exists() is False for a dangling link
+            missing.append(name)
+    return missing
+
+
 def ensure_workspace_packages(label: str, env: Dict[str, str], npm: str) -> None:
-    """Run ``npm install`` once at the workspace root (first launch only).
+    """Run ``npm install`` at the workspace root when packages are missing.
 
     The three frontends are npm workspaces of the repo-root ``package.json``, so
-    a single hoisted ``<repo>/node_modules`` covers all of them. We treat the
-    presence of that directory as the "already installed" signal.
+    a single hoisted ``<repo>/node_modules`` covers all of them. It counts as
+    installed when it exists and links every workspace (an app added or renamed
+    since the last install is linked by installing again).
     """
     node_modules = REPO_ROOT / "node_modules"
-    if node_modules.is_dir():
+    if node_modules.is_dir() and not _missing_workspace_links(node_modules):
         return
-    _log(label, "Installing npm packages (workspace root, first launch)…")
+    _log(label, "Installing npm packages (workspace root)…")
     subprocess.run([npm, "install"], cwd=str(REPO_ROOT), env=env, check=True)

@@ -55,6 +55,9 @@ const props = defineProps<{
     /** When provided, this marker is draggable and emits `pointMoved` with this id. */
     handleId?: string;
   }>;
+  /** Points a click (or a dragged point) snaps to when within 10 screen px,
+   *  e.g. the markers of a Map Markers image. */
+  snapPoints?: Point[];
   /** Polylines/polygons to render. */
   polylines?: Array<{
     points: Point[];
@@ -89,6 +92,7 @@ const panning = ref(false);
 const panStart = ref<{ sx: number; sy: number; vx: number; vy: number } | null>(null);
 const dragHandleId = ref<string | null>(null);
 const downAtScreen = ref<{ x: number; y: number } | null>(null);
+const hoverSnap = ref<Point | null>(null);
 
 let resizeObserver: ResizeObserver | null = null;
 let rafHandle: number | null = null;
@@ -160,6 +164,33 @@ function resetView(): void {
   requestDraw();
 }
 
+// ----------------------------- snapping --------------------------------
+
+const SNAP_R = 10; // screen px
+
+/** The snap point within SNAP_R screen px of a screen position, if any. */
+function snapAt(sx: number, sy: number): Point | null {
+  let best: Point | null = null;
+  let bestD = SNAP_R;
+  for (const p of props.snapPoints || []) {
+    const [px, py] = imageToScreen(p[0], p[1]);
+    const d = Math.hypot(px - sx, py - sy);
+    if (d <= bestD) {
+      best = p;
+      bestD = d;
+    }
+  }
+  return best;
+}
+
+/** Image point for a screen position: snapped, else clamped to the image. */
+function pickPoint(sx: number, sy: number): Point {
+  const s = snapAt(sx, sy);
+  if (s) return [Math.round(s[0]), Math.round(s[1])];
+  const [cx, cy] = clampToImage(...screenToImage(sx, sy));
+  return [Math.round(cx), Math.round(cy)];
+}
+
 // ----------------------------- event handlers --------------------------
 
 function clientToCanvas(ev: MouseEvent): { x: number; y: number } {
@@ -205,10 +236,15 @@ function onMouseMove(ev: MouseEvent): void {
   if (!imageReady.value) return;
   const { x, y } = clientToCanvas(ev);
 
+  const snapped = props.snapPoints?.length && !panning.value ? snapAt(x, y) : null;
+  if (snapped !== hoverSnap.value) {
+    hoverSnap.value = snapped;
+    requestDraw();
+  }
+
   if (dragHandleId.value) {
-    const [ix, iy] = screenToImage(x, y);
-    const [cx, cy] = clampToImage(ix, iy);
-    emit('pointMoved', dragHandleId.value, Math.round(cx), Math.round(cy));
+    const [px, py] = pickPoint(x, y);
+    emit('pointMoved', dragHandleId.value, px, py);
     requestDraw();
     return;
   }
@@ -246,15 +282,16 @@ function onMouseUp(ev: MouseEvent): void {
     panning.value = false;
     panStart.value = null;
     if (moved <= 4 && !props.readonly) {
-      const [ix, iy] = screenToImage(x, y);
-      const [cx, cy] = clampToImage(ix, iy);
-      emit('pointClicked', Math.round(cx), Math.round(cy));
+      const [px, py] = pickPoint(x, y);
+      emit('pointClicked', px, py);
     }
   }
   downAtScreen.value = null;
 }
 
 function onMouseLeave(): void {
+  hoverSnap.value = null;
+  requestDraw();
   panning.value = false;
   panStart.value = null;
   dragHandleId.value = null;
@@ -362,6 +399,16 @@ function draw(): void {
       ctx.strokeText(m.label, lx, ly);
       ctx.fillText(m.label, lx, ly);
     }
+  }
+
+  // Where a click will snap (a marker of a Map Markers image).
+  if (hoverSnap.value) {
+    const [sx, sy] = imageToScreen(hoverSnap.value[0], hoverSnap.value[1]);
+    ctx.beginPath();
+    ctx.arc(sx, sy, 9, 0, Math.PI * 2);
+    ctx.strokeStyle = '#0ea5e9';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
   }
 }
 

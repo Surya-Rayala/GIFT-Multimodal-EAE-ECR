@@ -8,6 +8,7 @@
           'Click the same spot on the map.',
           'Repeat at least 4 times, spread across the floor.',
           'Drag a point to fine-tune it.',
+          'On a map from Map Markers, clicks snap to the nearest marker (blue ring).',
         ]"
         why="These pairs place every tracked person on the map. Well-spread pairs on the floor give the most accurate positions."
       />
@@ -53,6 +54,7 @@
         title="Map"
         emptyText="Choose the map in the Room step."
         :markers="mapMarkers"
+        :snapPoints="builder.pickingMarkers"
         @pointClicked="onMapClick"
         @pointMoved="onMapMove"
       />

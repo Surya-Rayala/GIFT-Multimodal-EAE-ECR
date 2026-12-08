@@ -1,0 +1,165 @@
+/* Layout shared by the Walls and Markers steps: a side column (help, cards,
+ * lists) and the map. Every rule is under .pane so nothing leaks. */
+.pane {
+  display: grid;
+  grid-template-columns: 340px 1fr;
+  gap: 16px;
+  padding: 14px 16px;
+  height: 100%;
+  min-height: 0;
+}
+.pane .side {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow: auto;
+  min-height: 0;
+  padding-right: 4px;
+}
+.pane .main {
+  display: flex;
+  min-height: 0;
+  min-width: 0;
+}
+.pane .main > * { flex: 1; }
+.pane .card {
+  background: var(--color-bg-elev);
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.pane .card h3 {
+  margin: 0;
+  font-size: 0.85em;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--color-muted);
+}
+.pane .card.focus { border-left: 3px solid var(--color-accent); }
+.pane .status-line {
+  font-size: 0.9em;
+  padding: 8px 12px;
+  background: var(--color-bg-elev);
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  border-left: 3px solid var(--color-accent);
+}
+.pane .status-line.awaiting { border-left-color: var(--color-warning); }
+.pane .notice {
+  margin: 0;
+  padding: 8px 10px;
+  font-size: 0.85em;
+  border-radius: 4px;
+  background: var(--color-warning-bg);
+  border: 1px solid var(--color-warning);
+  color: var(--color-warning);
+}
+.pane .notice.bad {
+  background: var(--color-danger-bg);
+  border-color: var(--color-danger-text);
+  color: var(--color-danger-text);
+}
+.pane .good { color: var(--color-success); }
+.pane .actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.pane .secondary {
+  background: var(--color-bg-deep);
+  color: var(--color-text);
+  border: 1px solid var(--color-border);
+  padding: 5px 12px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 0.86em;
+  font-weight: 600;
+}
+.pane .secondary:hover:not(:disabled) { background: var(--color-border); }
+.pane .secondary:disabled { opacity: 0.5; cursor: not-allowed; }
+.pane .primary {
+  background: var(--color-accent);
+  color: var(--color-bg);
+  border: none;
+  padding: 5px 12px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 0.86em;
+  font-weight: 600;
+}
+.pane .primary:hover:not(:disabled) { background: var(--color-accent-soft); color: var(--color-text); }
+.pane .primary:disabled { opacity: 0.5; cursor: not-allowed; }
+.pane .link {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--color-accent);
+  cursor: pointer;
+  font-size: 0.86em;
+  text-align: left;
+}
+.pane .link:hover { text-decoration: underline; }
+.pane .icon {
+  background: transparent;
+  color: var(--color-muted);
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  width: 24px;
+  height: 22px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.pane .icon:hover { color: var(--color-danger-text); border-color: var(--color-danger-text); }
+.pane .icon.plain:hover { color: var(--color-text); border-color: var(--color-text); }
+.pane .list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: 0.86em;
+  max-height: 360px;
+  overflow: auto;
+}
+.pane .list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 4px;
+  border-bottom: 1px solid var(--color-border);
+  border-radius: 3px;
+}
+.pane .list li.clickable { cursor: pointer; }
+.pane .list li.clickable:hover { background: var(--color-bg-deep); }
+.pane .list li.selected { background: var(--color-bg-deep); box-shadow: inset 3px 0 0 var(--color-accent); }
+.pane .tag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 4px;
+  border-radius: 10px;
+  font-size: 0.8em;
+  font-weight: 700;
+  color: #fff;
+  flex-shrink: 0;
+}
+.pane .badge {
+  font-size: 0.78em;
+  padding: 1px 7px;
+  border-radius: 10px;
+  white-space: nowrap;
+}
+.pane .badge.ok { background: var(--color-success-bg); color: var(--color-success); }
+.pane .badge.warn { background: var(--color-warning-bg); color: var(--color-warning); }
+.pane .badge.bad { background: var(--color-danger-bg); color: var(--color-danger-text); }
+.pane .badge.none { background: var(--color-bg-deep); color: var(--color-muted); }
+.pane .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.pane .muted { color: var(--color-muted); }
+.pane .small { font-size: 0.85em; }
+.pane .grow { flex: 1; min-width: 0; }
+.pane p { margin: 0; }

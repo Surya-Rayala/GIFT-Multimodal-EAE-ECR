@@ -1,5 +1,6 @@
-"""Room endpoints: load a saved room folder, image sizes, and the map and
-camera images (a still image, or a frame of a video)."""
+"""Room endpoints: load a saved room folder, image sizes, the markers on a
+Map Markers image, and the map and camera images (a still image, or a frame
+of a video)."""
 from __future__ import annotations
 
 import io
@@ -11,6 +12,7 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 
+from src.utils import marker_files as mf
 from src.utils import room_files as rf
 
 from .. import roomplan
@@ -67,12 +69,23 @@ def post_image_size(req: PathRequest) -> dict:
     return {"path": p, "width": size[0], "height": size[1]}
 
 
+@router.post("/map_markers")
+def post_map_markers(req: PathRequest) -> dict:
+    """The markers drawn on a Map Markers image (``*_markers.png``), for map
+    clicks to snap to; none for any other image."""
+    p = os.path.abspath(os.path.expanduser(req.path or ""))
+    return {"path": p, "points": mf.markers_for_map(p) if req.path and os.path.isfile(p) else []}
+
+
 @router.get("/image")
 def get_image(path: str = Query(..., description="Absolute path to an image file")):
     p = _file(path)
     if os.path.splitext(p)[1].lower() not in rf.IMAGE_EXTS:
         raise HTTPException(status_code=400, detail="Not an image file.")
-    return FileResponse(p, media_type=mimetypes.guess_type(p)[0] or "image/png")
+    # no-store: a copy cached by a plain <img> (no CORS headers) would break
+    # the canvases that load the same image, and an edited file shows at once.
+    return FileResponse(p, media_type=mimetypes.guess_type(p)[0] or "image/png",
+                        headers={"Cache-Control": "no-store"})
 
 
 @router.get("/video_probe")

@@ -97,9 +97,9 @@
           :modelValue="builder.room.picking_map === builder.room.clean_map ? '' : builder.room.picking_map"
           :kind="{ name: 'Image', extensions: IMAGE_EXTS }"
           placeholder="Same as the clean map"
-          help="A copy of the map with reference markers, if you have one. Same size as the clean map."
+          help="The map with the floor markers, e.g. a *_markers.png from Map Markers (clicks then snap to its markers). Same size as the clean map."
           :error="builder.mapError.picking || builder.sizeMismatch"
-          :status="builder.room.picking_map && builder.room.picking_map !== builder.room.clean_map ? sizeText(builder.mapSize.picking) : ''"
+          :status="builder.room.picking_map && builder.room.picking_map !== builder.room.clean_map ? pickingText : ''"
           @update:modelValue="(v) => builder.setPickingMap(v)"
         />
       </section>
@@ -201,6 +201,12 @@ const mapExt = computed(() => {
 function sizeText(size: [number, number] | null): string {
   return size ? `${size[0]} x ${size[1]} pixels.` : '';
 }
+
+const pickingText = computed(() => {
+  const size = sizeText(builder.mapSize.picking);
+  const n = builder.pickingMarkers.length;
+  return n ? `${size} ${n} marker${n === 1 ? '' : 's'}: map clicks snap to them.` : size;
+});
 
 function confirmDiscard(): boolean {
   return !builder.roomEdited || window.confirm('Discard the changes made to this room\'s points?');

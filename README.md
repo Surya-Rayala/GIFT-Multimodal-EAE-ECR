@@ -7,7 +7,7 @@ Python integration engine for processing session videos using metadata in a `.vm
 - [Requirements](#requirements)
 - [Installation](#installation)
 - [Desktop tools — the setup pipeline](#desktop-tools--the-setup-pipeline)
-  - [1. Scaled Point Viewer](#1-scaled-point-viewer)
+  - [1. Map Markers](#1-map-markers)
   - [2. Config Builder tool](#2-config-builder-tool)
   - [4. Analysis Viewer](#4-analysis-viewer)
 - [Usage](#usage)
@@ -148,8 +148,8 @@ python -c "import sys; from libs.giftpose.runtime.autoselect import select_backe
 Authoring a scenario is a short pipeline. Run the tools in this order; each one
 feeds the next:
 
-1. **Scaled Point Viewer** — `python -m src.utils.scaled_point_viewer`
-   Place real-world reference points on the room map from wall measurements.
+1. **Map Markers** — `python -m src.utils.map_markers`
+   Place the room's floor markers on the map from tape measurements.
 2. **Config Builder** — `python -m src.utils.config_builder`
    Map the room (camera points, entry zones, outline) or reuse a saved room, then
    save the room's files and its `config.json`.
@@ -159,7 +159,7 @@ feeds the next:
 
 ### Node.js is auto-installed
 
-The three desktop apps (Scaled Point Viewer, Config Builder, Analysis Viewer)
+The three desktop apps (Map Markers, Config Builder, Analysis Viewer)
 are Tauri + Vue apps. **You don't need to install Node.js yourself** — on first
 launch each app reuses a system Node ≥ 20 if present, otherwise downloads a
 small portable Node into `~/.cache/gift-meae/node/` and installs the frontend
@@ -175,62 +175,60 @@ rebuilt on first launch. Data and weights are not shared either: `input/` ships
 empty and `output/`, `models/`, `work_dirs/`, and `tests/` are ignored. A fresh
 clone therefore stays lightweight; the desktop apps regenerate what they need.
 
-## 1. Scaled Point Viewer
+## 1. Map Markers
 
-Standalone desktop app (Tauri + Vue 3 + FastAPI sidecar) that places **accurate
-reference points on a map** when all you know is each point's **real-world
-distance to its two nearest walls** and those **walls' real lengths**. The saved
-points are later used to set up the camera↔map homography in the Config Builder's
-Map step (pick points on the map with these markers).
+Desktop app (Tauri + Vue 3 + FastAPI sidecar) that places the room's floor
+markers on the map from tape measurements. The marked map it saves is the map to
+pick points on in the Config Builder, where clicks snap to the markers.
 
 ```bash
 conda activate gift-meae
-python -m src.utils.scaled_point_viewer
+python -m src.utils.map_markers
+# optional: start with the save folder filled in
+python -m src.utils.map_markers --project-dir input
 ```
 
-### How it works (in plain English)
+### Workflow
 
-You don't enter pixel coordinates — you draw the walls and type real measurements:
+1) **Setup** — **New marker set** with the clean map (the floor plan without markers), or **Open saved** to change one. Choose the unit you measured in (ft, in, m, cm).
 
-1. **Setup** — pick the map image, a save folder, a project name, and your unit (ft/m/in).
-2. **Draw Walls** — click two points to draw each wall, then type its real length.
-   The tool turns all your walls into **one consistent map scale** (pixels per
-   real unit). Using several walls — and longer ones — makes that scale accurate,
-   so a point stays correct even when one wall is short or **cut by a corridor**.
-3. **Place Points** — click a wall (Wall A), then the adjacent wall at the same
-   corner (Wall B), and type the point's distance from each. An orange preview
-   shows where it lands; **Add point** commits it. Oblique (non-90°) corners are
-   handled correctly, not just square ones.
+2) **Walls** — click one end of a wall, then the other; clicks snap to the map's corners and lines. Type the real length of the walls you know: they set the map scale. With two or more lengths, each wall shows how far its map length is from the typed one (a big difference means a typo or the wrong wall). Trace every wall a marker was measured from, with or without a length. Tick **The map is stretched** if the plan is scaled differently across and down (needs lengths of walls in both directions).
 
-It saves three files (named with your project prefix): `<name>_scaled_points.txt`
-(map-pixel coordinates), `<name>_scaled_points.png` (the map with points drawn),
-and `<name>_scaler_project.json` (reload/edit later). It replaces the older PyQt5
-`scaled_point_mapper_app`, fixing the corridor / short-wall scaling problems.
+3) **Markers** — click the map near a marker. The two nearest walls become **A** and **B**: type the marker's distance to each. Dashed lines show each measurement, and the marker lands where they meet. To measure from something else, click the letter, then the wall, corner or earlier marker on the map. Add a third measurement (**C**) to check the others. Enter adds the marker; click a marker to change it.
 
-### How to take the measurements
+4) **Save** — choose the folder and a name, then **Save**. Existing files are replaced only after you confirm.
+
+### How to measure
 
 ```
-                 wall A  (e.g. 20 ft long)
-        ┌───────────────────────────────────
-        │              ·  ← your point P
-        │              ╎
- wall B │   distFromB  ╎ distFromA      distFromA = straight-line (perpendicular)
- (16 ft)│  ┄┄┄┄┄┄┄┄┄┄┄┄·                  distance from P to wall A
-        │              ╎                 distFromB = perpendicular distance from
-        │              ╎                  P to wall B
-      corner where wall A and wall B meet
+              wall W1
+   ┌───────────────────────────────
+   │              ╎
+   │              ╎ A  (straight out from W1)
+   │       B      ╎
+   │ ╌╌╌╌╌╌╌╌╌╌╌╌ ●  marker
+   │  (straight out from W2)
+ wall W2
 ```
 
-- For each point, use its **two nearest adjacent walls** — the two walls of the
-  corner it sits closest to.
-- Each distance is the **perpendicular (shortest, straight-out) distance** from the
-  point to that wall — measured at a right angle to the wall. It is **not** the
-  diagonal to the corner, and not measured along the floor at an angle.
-- **Keep units consistent.** Use the same unit (ft, m, or in) for every wall
-  length and every distance.
-- Stand inside the room; distances are positive. The two walls **don't** have to
-  meet at 90° — oblique corners work, as long as you give each wall's true length
-  and the two perpendicular distances.
+- Each distance is **straight out from the wall, at a right angle**: the shortest distance from the marker to the wall's line. Not the diagonal to a corner.
+- **Any two walls** work, not just the two walls of a corner: they only need to cross at a fair angle. The app warns below 20° and refuses near-parallel walls.
+- A wall that **ends before the marker** still works: the distance is to its line, extended (drawn dashed).
+- A **corner** or an **earlier marker** works too: the distance is then the straight line to that point.
+- Each wall's **side** is the side you clicked, so markers in a corridor, another room or outside work. ⇅ on a row flips it.
+- Type lengths as read off the tape: `12' 6"`, `12ft 6in`, `6 1/2"`, `3.2m`, `320cm`, `1m 20cm`. A plain number is in the set's unit. Changing the unit converts every length; the markers don't move.
+
+### Files
+
+Saved in the chosen folder, named after the set:
+
+| File | Holds |
+|---|---|
+| `<name>_markers.png` | The map with the markers drawn (numbered unless turned off). Choose it as the **map to pick points on** in the Config Builder. |
+| `<name>_markers.txt` | One marker per line: `x, y` in map pixels. |
+| `<name>_markers.json` | The walls, lengths and measurements, to reopen and edit. The map path is relative when the map is in the same folder. |
+
+Projects from the former Scaled Point Viewer (`*_scaler_project.json`) open too: each point's two walls become its two measurements. Choose the map yourself (those projects did not record it).
 
 ## 2. Config Builder tool
 
@@ -257,12 +255,12 @@ A native window opens. **Node.js is auto-installed** on first launch (see [Node.
 
 2) **Room** — two ways in:
    - **Use a saved room**: choose its room folder; the maps, camera view and all points fill in. If the folder holds several rooms, pick one by name.
-   - **Map a new room**: choose the **clean map** (no markers; the engine draws on it), the **map to pick points on** (the same map with markers, e.g. from the Scaled Point Viewer; must be the same size), and the **camera view** (a video and frame, or a frame image).
+   - **Map a new room**: choose the **clean map** (no markers; the engine draws on it), the **map to pick points on** (the same map with markers, e.g. the `<name>_markers.png` from Map Markers; must be the same size), and the **camera view** (a video and frame, or a frame image).
 
    Every room has a **name** and a **room folder** (default: the config's save folder). The preview draws the outline (green), entry zones (blue) and camera points on the map.
 
 3) **Map** — three tabs:
-   - **Camera points**: click a spot on the camera view, then the same spot on the map. 4 or more well-spread pairs on the floor.
+   - **Camera points**: click a spot on the camera view, then the same spot on the map. 4 or more well-spread pairs on the floor. On a `*_markers.png` map, map clicks snap to the nearest marker (blue ring).
    - **Entry zones**: click around each door region, then **Confirm zone**.
    - **Room outline**: click the room's corners in order, then confirm.
 

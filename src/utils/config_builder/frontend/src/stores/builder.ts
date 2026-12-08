@@ -7,7 +7,7 @@ import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 
 import {
-  getSchema, imageSize, imageUrl, openConfig, previewConfig, probeVideo, roomFolder, videoFrameUrl,
+  getSchema, imageSize, imageUrl, mapMarkers, openConfig, previewConfig, probeVideo, roomFolder, videoFrameUrl,
   type ConfigPayload,
 } from '@/api/client';
 import type {
@@ -86,6 +86,8 @@ export const useBuilderStore = defineStore('builder', () => {
   const mapError = ref<{ clean: string; picking: string }>({ clean: '', picking: '' });
   const cameraFrames = ref(0);
   const cameraError = ref('');
+  /** Markers on the picking map when it is a Map Markers image: map clicks snap to them. */
+  const pickingMarkers = ref<Point[]>([]);
 
   /** The map the points are picked on (the clean map when none is set). */
   const pickingMap = computed(() => room.value.picking_map || room.value.clean_map);
@@ -125,12 +127,28 @@ export const useBuilderStore = defineStore('builder', () => {
     const path = which === 'clean' ? room.value.clean_map : room.value.picking_map;
     mapSize.value = { ...mapSize.value, [which]: null };
     mapError.value = { ...mapError.value, [which]: '' };
-    if (!path) return;
+    if (path) {
+      try {
+        const r = await imageSize(path);
+        mapSize.value = { ...mapSize.value, [which]: [r.width, r.height] as Size };
+      } catch (e) {
+        mapError.value = { ...mapError.value, [which]: message(e) };
+      }
+    }
+    await loadPickingMarkers();
+  }
+
+  async function loadPickingMarkers(): Promise<void> {
+    const path = pickingMap.value;
+    if (!path) {
+      pickingMarkers.value = [];
+      return;
+    }
     try {
-      const r = await imageSize(path);
-      mapSize.value = { ...mapSize.value, [which]: [r.width, r.height] as Size };
-    } catch (e) {
-      mapError.value = { ...mapError.value, [which]: message(e) };
+      const r = await mapMarkers(path);
+      if (path === pickingMap.value) pickingMarkers.value = r.points;
+    } catch {
+      if (path === pickingMap.value) pickingMarkers.value = [];
     }
   }
 
@@ -407,6 +425,7 @@ export const useBuilderStore = defineStore('builder', () => {
     roomLoadError.value = '';
     mapSize.value = { clean: null, picking: null };
     mapError.value = { clean: '', picking: '' };
+    pickingMarkers.value = [];
     cameraFrames.value = 0;
     cameraError.value = '';
   }
@@ -447,7 +466,7 @@ export const useBuilderStore = defineStore('builder', () => {
     schema, schemaError, fields, fieldsFor, isChanged, resetField, loadSchema,
     saveDir, filename, opened, openExisting, startNew,
     room, roomSource, roomEdited, savedFolder, savedNames, roomMessage, roomNotes, roomLoadError,
-    mapSize, mapError, cameraFrames, cameraError, pickingMap, pickingSrc, cleanSrc, cameraSrc, hasCamera,
+    mapSize, mapError, cameraFrames, cameraError, pickingMap, pickingSrc, cleanSrc, cameraSrc, hasCamera, pickingMarkers,
     setCleanMap, setPickingMap, setCameraVideo, setCameraImage, setCameraFrame, loadRoomFolder,
     startNewRoom, roomMissing, sizeMismatch, roomBlocked,
     expectedClick, completePairs, appendCameraPoint, appendMapPoint, undoPair, deletePair, clearPairs,

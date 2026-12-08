@@ -6,7 +6,7 @@
 //   3. import.meta.env.VITE_SIDECAR_PORT
 //   4. 8765 default (matches manual sidecar smoke tests)
 
-import type { OpenedConfig, Preview, RoomFolderLookup, RoomPayload, Schema, VideoProbe } from '@/types/models';
+import type { OpenedConfig, Point, Preview, RoomFolderLookup, RoomPayload, Schema, VideoProbe } from '@/types/models';
 
 let cachedPort: number | null = null;
 
@@ -91,6 +91,8 @@ export const saveConfig = (p: ConfigPayload) =>
   request<{ ok: boolean; path: string; room_files: string[] }>('/save_config', p);
 export const roomFolder = (folder: string, name = '') => request<RoomFolderLookup>('/room_folder', { folder, name });
 export const imageSize = (path: string) => request<{ path: string; width: number; height: number }>('/image_size', { path });
+/** Markers drawn on a Map Markers image (*_markers.png); [] for other images. */
+export const mapMarkers = (path: string) => request<{ path: string; points: Point[] }>('/map_markers', { path });
 export const probeVideo = (path: string) => request<VideoProbe>(`/video_probe?path=${encodeURIComponent(path)}`);
 
 export function imageUrl(absPath: string): string {

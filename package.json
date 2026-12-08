@@ -2,9 +2,9 @@
   "name": "gift-multimodal-viewers",
   "version": "0.1.0",
   "private": true,
-  "description": "npm workspace root for the GIFT desktop tools - one hoisted node_modules shared by all three Tauri + Vue frontends (scaled point / config builder / analysis).",
+  "description": "npm workspace root for the GIFT desktop tools - one hoisted node_modules shared by all three Tauri + Vue frontends (map markers / config builder / analysis).",
   "workspaces": [
-    "src/utils/scaled_point_viewer/frontend",
+    "src/utils/map_markers/frontend",
     "src/utils/config_builder/frontend",
     "src/utils/analysis_viewer/frontend"
   ]
