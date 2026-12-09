@@ -152,7 +152,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
-import { metricColor } from '@/theme/tokens';
+import { DRILL_COLOR, metricColor, POD_COLOR } from '@/theme/tokens';
 import type { FlagRecord } from '@/types/models';
 import { useSessionStore } from '@/stores/session';
 import { usePlaybackStore } from '@/stores/playback';
@@ -240,11 +240,11 @@ function onFlagClick(flagId: string, frame: number | null): void {
 
 function swatchColor(f: FlagRecord): string {
   if (f.type === 'drill_start' || f.type === 'drill_end' || f.type === 'drill_end_candidate') {
-    return '#86efac';
+    return DRILL_COLOR;
   }
   // The POD establishment mark is session-level (metric_id null) but keeps
-  // the POD purple so it reads with the timeline diamonds.
-  if (f.type === 'pod_establishment') return '#c084fc';
+  // the POD colour so it reads with the timeline diamonds.
+  if (f.type === 'pod_establishment') return POD_COLOR;
   return metricColor(f.metric_id);
 }
 
@@ -483,8 +483,8 @@ ul {
 .flag-adjust {
   margin-left: auto;
   background: transparent;
-  border: 1px solid #c084fc;
-  color: #c084fc;
+  border: 1px solid var(--color-pod-text);
+  color: var(--color-pod-text);
   border-radius: 4px;
   font-size: 0.78em;
   font-weight: 600;
@@ -495,8 +495,8 @@ ul {
   flex: none;
 }
 .flag-adjust.drill-kind {
-  border-color: #86efac;
-  color: #86efac;
+  border-color: var(--color-drill);
+  color: var(--color-drill);
 }
 .flag-adjust.reset {
   margin-left: 4px;

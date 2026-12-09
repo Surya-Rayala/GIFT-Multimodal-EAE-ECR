@@ -2278,7 +2278,7 @@ class ProcessingEngine:
                     data_artifacts["stream_capture"] = source_info["capture"]
             if session_info is not None:
                 # Every instructor press, placed on the video (viewer markers,
-                # instructor filter and reference choice).
+                # instructor filter and "End here").
                 analysis_session["session_control"] = session_info
 
             with open(analysis_json_path, "w") as f:

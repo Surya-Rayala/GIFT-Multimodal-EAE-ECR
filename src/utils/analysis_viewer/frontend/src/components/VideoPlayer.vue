@@ -31,6 +31,9 @@ const props = defineProps<{
   role: PlayerRole;
   muted: boolean;
   frameRate: number;
+  // Playback speed. Loading a video (switching Original / Motion / Gaze)
+  // resets an element to 1x, so it is re-applied on every load.
+  rate?: number;
   // For aux only: latest authoritative frame index from the primary clock.
   syncFrame?: number;
   // Only seek aux when |currFrame - syncFrame| >= this many frames.
@@ -90,10 +93,19 @@ function stopFrameLoop(): void {
   rvfcHandle = null;
 }
 
+function applyRate(): void {
+  const v = videoEl.value;
+  const rate = props.rate ?? 1;
+  if (v && v.playbackRate !== rate) v.playbackRate = rate;
+}
+
+watch(() => props.rate, applyRate);
+
 function onLoadedMetadata(): void {
   const v = videoEl.value;
   if (!v) return;
   errorMsg.value = null;
+  applyRate();
   emit('ready', v.duration, Math.round(v.duration * props.frameRate));
 
   // Primary drives the clock; aux follows via syncFrame watcher.
@@ -228,9 +240,6 @@ defineExpose({
     // with throttled preload), the readiness handlers re-apply it.
     desiredSeekTime = timeSec;
     applyDesiredSeek();
-  },
-  setRate: (rate: number) => {
-    if (videoEl.value) videoEl.value.playbackRate = rate;
   },
   element: () => videoEl.value,
 });

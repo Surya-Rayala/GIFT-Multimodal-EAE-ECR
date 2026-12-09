@@ -48,11 +48,10 @@ stop the analysis from their tablets through GIFT; the calls are in
   until the last stop, so the instructor can move the end either way in the Analysis
   Viewer, and later calls are offered as alternative ends. The scores equal those of a
   run that stopped exactly at the drill end.
-- **No call heard:** the drill ends at the **reference instructor's** stop press and is
-  marked uncertain. The reference is the instructor who pressed start first or, if they
-  never pressed stop, the next one in start order who did. With no stop press at all,
-  the drill ends at the last received frame. The Analysis Viewer can pick another
-  reference or move the end.
+- **No call heard:** the drill ends at the stop press of the instructor who pressed
+  start first or, if they never pressed stop, of the next one in start order who did,
+  and is marked uncertain. With no stop press at all, it ends at the last received
+  frame. In the Analysis Viewer, *End here* moves it to another instructor's stop.
 
 ## When it ends
 
@@ -75,7 +74,7 @@ then, `session_status` lists who still has to press stop (`active_instructors`),
 GIFT can prompt them or call `end_session()`.
 
 - A stream that ends before "room clear" still writes every output. The drill window
-  ends at the reference instructor's stop (or the last received frame) and is marked
+  ends at an instructor's stop (see above) or the last received frame, and is marked
   `end_uncertain`.
 - Results don't depend on machine speed or on when processing stopped: the metrics and
   every cache they read end at the drill end. Frames processed after it are kept apart
@@ -253,7 +252,7 @@ Instructor start/stop, on the same clips with lossless streams:
 | Analysis started at once | same as a static run: scores, every timeline event and flag, tracker on every frame; the drill end within one speech-recognition step (80 ms) |
 | Two instructors, first start 12 s into the stream, repeated and uncounted presses | recording began 10 s before the start press; same scores and events, shifted by 2 s; every press lands on the frame that had arrived with it |
 | Nobody presses stop | ends `stream_max_after_drill_end_sec` after "room clear"; same scores |
-| No "room clear" | the drill ends at the reference instructor's stop; choosing the other instructor in the viewer moves it to theirs |
+| No "room clear" | the drill ends at the first starter's stop; *End here* in the viewer moves it to another instructor's stop |
 | GIFT ends the session / nobody starts | results up to that moment / cancelled, no output |
 
 Recorded videos give byte-identical metrics and caches with and without start/stop

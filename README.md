@@ -490,10 +490,9 @@ Adjustments are saved to `{title}_AnalysisOverrides.json` (they survive a reload
   on the timeline) with *Use as end*.
 - **POD**: *Adjust* (or *Set...* when none was found) picks the POD frame on the
   timeline; the sectors and both POD scores are recomputed.
-- **Instructors** (live streams): the *Instructors* list shows each instructor's
-  presses; click one to seek. *End here* sets the drill end to that instructor's stop.
-  The *reference* instructor decides where a drill with no "room clear" ends; only an
-  instructor who pressed stop can be chosen.
+- **Instructors** (live streams): each instructor has their own timeline lane, shown
+  or hidden with the checkbox in the *Instructors* list. The list shows their presses;
+  click one to seek. *End here* sets the drill end to that instructor's stop.
 
 ### Host it on the network
 

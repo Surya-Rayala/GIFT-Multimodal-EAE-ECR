@@ -1,7 +1,7 @@
 """Instructor-adjustment endpoints — flag delete/restore, POD-frame
-override, drill-end override, and the reference instructor of a live stream.
+override and drill-end override.
 
-All five mutate the instructor-owned ``{basename}_AnalysisOverrides.json``
+All four mutate the instructor-owned ``{basename}_AnalysisOverrides.json``
 sidecar next to the run's Analysis.json (the engine output itself is never
 touched) and return the freshly re-merged session payload, so the frontend
 simply replaces its session store with the response.
@@ -16,7 +16,7 @@ from pydantic import BaseModel
 
 from ..config import enforce_under_root
 from ..loader import SessionLoadError, collect_whitelist_paths, load_session
-from ..overrides import load_overrides, reference_stop_frame, save_overrides
+from ..overrides import load_overrides, save_overrides
 from ..security import WHITELIST
 
 router = APIRouter()
@@ -35,11 +35,6 @@ class PodFrameRequest(BaseModel):
 class DrillEndRequest(BaseModel):
     path: str
     frame: Optional[int] = None  # None resets to the engine's detected end
-
-
-class ReferenceRequest(BaseModel):
-    path: str
-    instructor_id: Optional[str] = None  # None resets to the engine's choice
 
 
 def _reload(path: str) -> Dict[str, Any]:
@@ -157,49 +152,3 @@ def set_drill_end(req: DrillEndRequest) -> Dict[str, Any]:
     overrides["drill_end_override"] = int(req.frame) if req.frame is not None else None
     save_overrides(json_path, overrides)
     return _reload(path)
-
-
-@router.post("/session/reference")
-def set_reference_instructor(req: ReferenceRequest) -> Dict[str, Any]:
-    """Choose whose stop press ends a drill in which no "room clear" call was
-    heard. Choosing one replaces a hand-set drill end in that case, so the
-    end visibly follows the choice; with a heard call the end stays."""
-    from ..overrides import end_from_speech
-
-    path = enforce_under_root(req.path)
-    try:
-        data = load_session(path)
-    except SessionLoadError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    json_path = data["session_json_path"]
-    who = (req.instructor_id or "").strip() or None
-    known = {p.get("instructor_id") for p in
-             ((data.get("session_control") or {}).get("presses") or [])}
-    if who is not None and who not in known:
-        raise HTTPException(status_code=400, detail=f"unknown instructor {who!r}")
-    if who is not None:
-        stop = reference_stop_frame(data, who)
-        start = int((data.get("drill_window") or {}).get("start_frame") or 1)
-        if stop is None or stop <= start:
-            raise HTTPException(status_code=400,
-                                detail=f"{who} has no stop press after the drill start")
-
-    overrides = load_overrides(json_path)
-    overrides["reference_instructor"] = who
-    engine_dw = _engine_drill_window(json_path)
-    if who is not None and not end_from_speech(engine_dw):
-        overrides["drill_end_override"] = None
-    save_overrides(json_path, overrides)
-    return _reload(path)
-
-
-def _engine_drill_window(json_path: str) -> Dict[str, Any]:
-    """The drill window as the engine wrote it (before any override)."""
-    import json
-
-    try:
-        with open(json_path, "r", encoding="utf-8") as fh:
-            dw = (json.load(fh) or {}).get("drill_window")
-    except (OSError, ValueError):
-        dw = None
-    return dw if isinstance(dw, dict) else {}

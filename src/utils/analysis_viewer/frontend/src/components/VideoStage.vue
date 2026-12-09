@@ -27,6 +27,7 @@
           :role="player.role"
           :muted="player.muted"
           :frame-rate="frameRate"
+          :rate="playback.speed"
           :sync-frame="player.role === 'aux' ? auxSyncFrame : undefined"
           :sync-min-delta="2"
           :ref="(instance) => onPlayerRef(player.role, instance)"
@@ -242,9 +243,7 @@ function onScrub(ev: Event): void {
 function onSpeedChange(ev: Event): void {
   const rate = Number((ev.target as HTMLSelectElement).value);
   if (Number.isNaN(rate)) return;
-  playback.speed = rate;
-  playerRefs.get('primary')?.setRate(rate);
-  playerRefs.get('aux')?.setRate(rate);
+  playback.speed = rate;   // each player applies it, also to videos loaded later
 }
 
 // Default the mode to whatever's available; if the user's prior choice

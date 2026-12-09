@@ -5,7 +5,7 @@
     <ul>
       <li v-for="row in rows" :key="row.id" class="inst-row">
         <div class="line">
-          <label class="show" title="Show this instructor's presses on the timeline">
+          <label class="show" title="Show this instructor's lane on the timeline">
             <input
               type="checkbox"
               :checked="row.visible"
@@ -13,26 +13,6 @@
             />
             <span class="swatch" :style="{ background: row.color }" />
             <span class="name">{{ row.id }}</span>
-          </label>
-          <!-- Only a stop press can end the drill, so only those who pressed
-               stop after the drill start can be the reference. -->
-          <label
-            class="ref"
-            :class="{ disabled: row.stopFrame == null }"
-            :title="!row.started
-              ? 'Never pressed start'
-              : row.stopFrame == null
-                ? 'No stop press after the drill start'
-                : 'Use as the reference instructor'"
-          >
-            <input
-              type="radio"
-              name="reference-instructor"
-              :checked="row.id === reference"
-              :disabled="row.stopFrame == null || busy"
-              @change="session.chooseReferenceInstructor(row.id)"
-            />
-            reference
           </label>
         </div>
         <div class="line">
@@ -61,25 +41,13 @@
         </div>
       </li>
     </ul>
-    <p class="muted small hint">
-      {{ refHint }}
-      <button
-        v-if="session.session?.overrides?.reference_instructor"
-        class="reset"
-        title="Back to the automatic choice"
-        :disabled="busy"
-        @click="session.chooseReferenceInstructor(null)"
-      >
-        ⟲ Reset
-      </button>
-    </p>
+    <p v-if="endHint" class="muted small hint">{{ endHint }}</p>
   </section>
 </template>
 
 <script setup lang="ts">
 // Live-stream sessions: every instructor's start/stop presses, which of them
-// are shown on the timeline, and the reference instructor (whose stop press
-// ends a drill in which no drill-end call was heard).
+// are shown on the timeline, and "End here" to move the drill end to a stop.
 import { computed } from 'vue';
 import { useSessionStore } from '@/stores/session';
 import { usePlaybackStore } from '@/stores/playback';
@@ -95,14 +63,6 @@ const ui = useUIStore();
 const control = computed(() => session.session?.session_control ?? null);
 const busy = computed(() => session.mutating || ui.podAdjustActive);
 
-const reference = computed<string | null>(
-  () =>
-    session.session?.overrides?.reference_instructor ??
-    session.session?.drill_window?.reference_instructor ??
-    control.value?.reference_instructor ??
-    null,
-);
-
 const rows = computed(() => {
   const c = control.value;
   if (!c) return [];
@@ -115,7 +75,6 @@ const rows = computed(() => {
       id,
       color: instructorColor(i),
       visible: !ui.hiddenInstructors.includes(id),
-      started: c.started_by.includes(id),
       presses,
       stopFrame: stop != null && stop > start ? stop : null,
     };
@@ -140,26 +99,17 @@ const endLine = computed(() => {
 
 const endFrame = computed(() => session.session?.drill_window?.end_frame ?? null);
 
-const refHint = computed(() => {
+// With no drill-end call heard, the engine ends the drill at the stop of the
+// first instructor to press start, or of the next in start order who pressed
+// stop when they did not. Other ends are explained by the drill-end flag.
+const endHint = computed(() => {
   const dw = session.session?.drill_window;
-  if (dw?.end_source === 'instructor') {
-    return 'The drill end was set by hand (Reset on the drill-end flag undoes it).';
-  }
-  const fromSpeech =
-    dw?.end_source === 'speech' || (dw?.end_source == null && !dw?.end_uncertain);
-  if (fromSpeech) {
-    return "The drill end comes from the drill-end call heard; the reference instructor's stop is used only when no call is heard.";
-  }
-  // The engine's reference is the first to press start; when they pressed
-  // no stop, the next in start order who did stands in.
+  const who = dw?.reference_instructor;
+  if (dw?.end_source !== 'instructor_stop' || !who) return '';
   const first = control.value?.started_by?.[0];
-  const ref = dw?.reference_instructor;
-  const standIn =
-    dw?.end_source === 'instructor_stop' && !session.session?.overrides?.reference_instructor &&
-    first && ref && first !== ref;
-  return standIn
-    ? `No drill-end call was heard: the drill ends at ${ref}'s stop (${first}, who started first, pressed no stop).`
-    : "No drill-end call was heard: the drill ends at the reference instructor's stop.";
+  return first && first !== who
+    ? `No drill-end call was heard, so the drill ends at ${who}'s stop (${first}, who started first, pressed no stop).`
+    : `No drill-end call was heard, so the drill ends at ${who}'s stop (the first to press start).`;
 });
 
 const EFFECT: Record<string, string> = {
@@ -232,21 +182,8 @@ ul {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.ref {
-  font-size: 0.78em;
-  color: var(--color-muted);
-  display: flex;
-  align-items: center;
-  gap: 3px;
-  cursor: pointer;
-}
-.ref.disabled {
-  opacity: 0.5;
-  cursor: default;
-}
 .press,
-.end-here,
-.reset {
+.end-here {
   background: var(--color-bg-elev);
   color: var(--color-text);
   border: 1px solid var(--color-border);
@@ -260,11 +197,10 @@ ul {
   border-style: dashed;
 }
 .end-here {
-  border-color: #86efac;
+  border-color: var(--color-drill);
 }
 .press:disabled,
-.end-here:disabled,
-.reset:disabled {
+.end-here:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }

@@ -33,6 +33,11 @@
   --color-danger-bg: #450a0a;
   --color-danger-text: #fca5a5;
 
+  /* -- Timeline marks (mirrored in tokens.ts) ------------------------- */
+  --color-drill: #86efac;       /* the drill window = --color-success */
+  --color-pod: #bd2bc4;         /* POD mark (the POD metric colour) */
+  --color-pod-text: #e596e7;    /* POD-coloured text and outlines: readable tint */
+
   /* -- Comparison bands (relative to reference run) -----------------
    * Used only in Compare mode. Above-100% gets a deeper / more saturated
    * green so it's distinguishable at a glance from the lighter "at" green

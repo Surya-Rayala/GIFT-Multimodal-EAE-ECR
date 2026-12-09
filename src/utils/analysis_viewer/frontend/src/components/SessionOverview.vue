@@ -54,10 +54,10 @@ const endFrom = computed(() => {
   const d = dw.value;
   if (!d) return '';
   const call = d.end_anchor?.call || 'room clear';
-  // end_source first: choosing a reference instructor also re-runs the
-  // metrics (source 'instructor') but the end is still that one's stop.
+  // end_source first: it says what the end rests on even after the
+  // metrics were re-run (source 'instructor').
   if (d.end_source === 'instructor_stop') {
-    return `${d.reference_instructor ?? 'the reference instructor'}'s stop (no call heard)`;
+    return `${d.reference_instructor ?? 'an instructor'}'s stop (no call heard)`;
   }
   if (d.end_source === 'instructor' || d.source === 'instructor') return 'set by hand in the viewer';
   if (d.decision_reason?.startsWith('drill_window_disabled')) return 'last frame (drill end detection off)';

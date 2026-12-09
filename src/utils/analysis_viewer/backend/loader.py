@@ -134,8 +134,8 @@ def _attach_drill_info_flags(data: Dict[str, Any]) -> None:
         call = (dw.get("end_anchor") or {}).get("call") or "room clear"
         if source == "instructor_stop":
             suffix, message = (f" (at {ref}'s stop)",
-                               f"No drill-end call was heard; the drill ends at the stop "
-                               f"press of {ref} (the reference instructor). Adjust it if needed.")
+                               f"No drill-end call was heard; the drill ends at {ref}'s stop "
+                               "press. Adjust it if needed.")
         elif dw.get("source") == "instructor":
             suffix, message = (" (instructor-adjusted)",
                                "Instructor-adjusted drill end; window-dependent metrics were "
@@ -144,8 +144,13 @@ def _attach_drill_info_flags(data: Dict[str, Any]) -> None:
             suffix, message = (" (uncertain)",
                                "No drill-end call was heard; the drill ends at the last "
                                "processed frame. Adjust it if needed.")
+        elif str(dw.get("decision_reason") or "").startswith("drill_window_disabled"):
+            suffix, message = (" (last frame)",
+                               "Drill-end detection is off; the drill ends at the last "
+                               "processed frame. Adjust it if needed.")
         else:
-            suffix, message = ("", f"Drill end located from the '{call}' call in the audio.")
+            suffix, message = (f" ('{call}' heard)",
+                               f"Drill end located from the '{call}' call in the audio.")
         flags.insert(1 if start is not None else 0, {
             "flag_id": "drill_end_info",
             "metric_id": None,

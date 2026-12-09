@@ -32,8 +32,8 @@ way in the Analysis Viewer.
 
 **No call heard.** If the audio ends (or a live stream is cut) before a confirmed call,
 the end is marked uncertain. A recorded video then ends at its last frame; a live stream
-ends at the reference instructor's stop press (the instructor who pressed start first,
-or the next who pressed stop if they never did; changeable in the viewer).
+ends at the stop press of the instructor who pressed start first (or of the next who
+pressed stop, if they never did), and the viewer can move it.
 
 ## Speech recognition
 
@@ -120,5 +120,6 @@ Top-level keys of the room config; all optional.
 - `{title}_DrillWindow.json`: the drill start and end, the matched segment, the word
   that ended the drill (`end_anchor`), every call heard with the end it would give
   (`candidates`), where the end came from (`end_source`: `speech`, `instructor_stop` or
-  `last_frame`), `decision_reason` and, for live streams, the reference instructor.
+  `last_frame`), `decision_reason` and, for live streams, whose stop press ended the drill
+  (`reference_instructor`).
 - `{title}_denoised.wav`, when noise cleanup is on.

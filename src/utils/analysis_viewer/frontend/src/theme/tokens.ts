@@ -3,28 +3,36 @@
 // Keep in lock-step with src/theme/theme.css (the CSS-side tokens consumed
 // via custom properties).
 
+import { makeInstructorPalette } from './palette';
+
 const HEX = {
-  metricVectors: '#5eead4', // teal — distinct from per-direction chevron colors
-  metricHesitation: '#60a5fa',
-  metricTotalEntry: '#a78bfa',
-  metricMoveAlongWall: '#f472b6', // pink — visually distinct from the other three
   metricUnknown: '#9ca3af',
 
   baselineEntry: '#e5e7eb',
+
+  // The drill window (band, start/end marks, "End here"); = --color-success.
+  drill: '#86efac',
 
   severityWarning: '#fdba74',
   severityError: '#ef4444',
   severityInfo: '#93c5fd',
 } as const;
 
+// One colour per metric, the same in every session and panel. Chosen to be
+// told apart from each other and from the drill green and warning orange on
+// the dark panel, with normal vision (OKLab dE >= 15) and under simulated
+// protanopia / deuteranopia (dE >= 8), each in its metric's usual hue family.
 export const METRIC_COLOR: Record<string, string> = {
-  entrance_vectors: HEX.metricVectors,
-  entrance_hesitation: HEX.metricHesitation,
-  total_time_of_entry: HEX.metricTotalEntry,
-  move_along_wall: HEX.metricMoveAlongWall,
-  pod_sector_coverage: '#c084fc',
-  pod_mutual_facing: '#fbbf24', // amber — the wall metric already owns the pink
+  entrance_vectors: '#089772', // green-teal
+  entrance_hesitation: '#30a9eb', // sky blue
+  total_time_of_entry: '#5e62f8', // indigo
+  move_along_wall: '#d27fb1', // pink
+  pod_sector_coverage: '#bd2bc4', // magenta (the POD mark too)
+  pod_mutual_facing: '#ad721c', // ochre
 };
+
+export const DRILL_COLOR = HEX.drill;
+export const POD_COLOR = METRIC_COLOR.pod_sector_coverage;
 
 export function metricColor(metricId: string | null | undefined): string {
   if (!metricId) return HEX.metricUnknown;
@@ -97,16 +105,17 @@ export function colorForTrackId(
   return TRACK_COLOR_PALETTE[idx];
 }
 
-// Live-stream instructors (press markers + the Instructors list): one colour
-// each, in the order they first pressed. Kept apart from the metric hues.
-const INSTRUCTOR_PALETTE: ReadonlyArray<string> = [
-  '#38bdf8', '#facc15', '#fb7185', '#4ade80', '#e879f9', '#fb923c',
-];
-
-export function instructorColor(index: number): string {
-  return INSTRUCTOR_PALETTE[((index % INSTRUCTOR_PALETTE.length) + INSTRUCTOR_PALETTE.length)
-    % INSTRUCTOR_PALETTE.length];
-}
+// Live-stream instructors (their timeline lanes + the Instructors list): one
+// colour each, by their place in the start order. Picked automatically: each
+// instructor gets the colour farthest from every other colour on the timeline
+// (metrics, drill, warning, entries) and from the instructors before them, so
+// any number of instructors stay distinct (see palette.ts).
+export const instructorColor = makeInstructorPalette([
+  ...Object.values(METRIC_COLOR),
+  HEX.drill,
+  HEX.severityWarning,
+  HEX.baselineEntry,
+]);
 
 /** Instructor ids of a session in a stable order: who started (in order),
  *  then anyone else who pressed. */

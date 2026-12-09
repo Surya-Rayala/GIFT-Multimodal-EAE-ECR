@@ -39,6 +39,8 @@ import type {
 } from '@/types/models';
 import {
   BASELINE_ENTRY_COLOR_INT,
+  DRILL_COLOR,
+  hexToInt,
   metricColor,
   metricColorInt,
 } from '@/theme/tokens';
@@ -86,10 +88,20 @@ export type TimelineSceneData = {
   /** Metric ids present in the session — rows are only laid out for these,
    *  so legacy sessions without e.g. POD metrics don't render empty rows. */
   metricIds?: string[];
-  /** Live streams: the instructors' presses to show (already filtered). */
-  presses?: PressMark[];
+  /** Live streams: one lane per shown instructor (already filtered). */
+  lanes?: InstructorLane[];
   /** Other "room clear" calls: alternative drill ends (their flag ids). */
   alternativeEnds?: Array<{ flagId: string; frame: number }>;
+};
+
+/** One instructor's lane: their own row on the timeline, labelled with
+ *  their id. It holds their presses; other per-instructor events can be
+ *  added to it later. */
+export type InstructorLane = {
+  id: string;
+  /** CSS hex colour, e.g. "#38bdf8" (matches the Instructors list). */
+  color: string;
+  presses: PressMark[];
 };
 
 export type PressMark = {
@@ -97,16 +109,17 @@ export type PressMark = {
   id: string;
   action: string;
   frame: number;
-  color: number;
   /** False for presses that changed nothing: drawn hollow. */
   counted: boolean;
 };
 
 const COLOR = {
   track: 0x2a2d31,
+  // The panel behind the (transparent) canvas: --color-bg-elev.
+  panel: 0x1f2226,
   outline: 0x1a1d20,
   white: 0xffffff,
-  drillStart: 0x86efac,
+  drillStart: hexToInt(DRILL_COLOR),
   drillEndUncertain: 0xfdba74,
   playhead: 0xef4444,
   labelText: 0xcbd5e1,
@@ -187,6 +200,8 @@ const ENTRY_TO_DRILL_GAP = 14;
 const DRILL_DIAMOND = 7;
 const DRILL_TO_PRESS_GAP = 18;
 const PRESS_SIZE = 5;
+// Vertical distance between two instructor lanes.
+const LANE_HEIGHT = 18;
 // Drill-end adjust: the dragged end snaps to a stop press or an alternative
 // call this close (px).
 const SNAP_PX = 6;
@@ -215,8 +230,9 @@ type ComputedLayout = {
   trackY: number;
   entryY: number;
   drillY: number;
-  /** Instructor press lane (below the drill markers; streams only). */
-  pressY: number;
+  /** Centre y of each instructor lane (below the drill markers; streams
+   *  only), in the order of ``lanes``. */
+  laneYs: number[];
   totalHeight: number;
 };
 
@@ -243,7 +259,7 @@ export class TimelineScene {
   private items: TimelineItem[] = [];
   private flagsList: FlagRecord[] = [];
   private drillWindow: TimelineSceneData['drillWindow'] = null;
-  private presses: PressMark[] = [];
+  private lanes: InstructorLane[] = [];
   private alternativeEnds: Array<{ flagId: string; frame: number }> = [];
   private totalFrames = 1;
   private rangeStart = 0;
@@ -355,7 +371,7 @@ export class TimelineScene {
     this.items = data.items;
     this.flagsList = data.flags;
     this.drillWindow = data.drillWindow;
-    this.presses = data.presses ?? [];
+    this.lanes = data.lanes ?? [];
     this.alternativeEnds = data.alternativeEnds ?? [];
     this.totalFrames = Math.max(1, data.totalFrames);
     this.presentMetricIds = data.metricIds ? new Set(data.metricIds) : null;
@@ -511,7 +527,7 @@ export class TimelineScene {
       trackY,
       entryY,
       drillY,
-      pressY: drillY + DRILL_TO_PRESS_GAP,
+      laneYs: [],
       totalHeight: drillY + DRILL_DIAMOND + BOTTOM_PADDING,
     };
   }
@@ -600,11 +616,12 @@ export class TimelineScene {
     const trackY = cursor + TRACK_GAP;
     const entryY = trackY + TRACK_HEIGHT + TRACK_TO_ENTRY_GAP;
     const drillY = entryY + ENTRY_TO_DRILL_GAP;
-    const pressY = drillY + DRILL_TO_PRESS_GAP;
+    const laneYs = this.lanes.map((_, i) => drillY + DRILL_TO_PRESS_GAP + i * LANE_HEIGHT);
     const totalHeight =
-      (this.presses.length ? pressY + PRESS_SIZE : drillY + DRILL_DIAMOND) + BOTTOM_PADDING;
+      (laneYs.length ? laneYs[laneYs.length - 1] + PRESS_SIZE : drillY + DRILL_DIAMOND)
+      + BOTTOM_PADDING;
 
-    return { positions, flagYByFlagId, trackY, entryY, drillY, pressY, totalHeight };
+    return { positions, flagYByFlagId, trackY, entryY, drillY, laneYs, totalHeight };
   }
 
   /**
@@ -830,19 +847,20 @@ export class TimelineScene {
     out.push({
       metricId: '__drill',
       name: 'Drill',
-      color: '#86efac',
+      color: DRILL_COLOR,
       startY: this.layout.trackY,
       height: this.layout.drillY + DRILL_DIAMOND - this.layout.trackY,
     });
-    if (this.presses.length) {
+    // One lane per shown instructor, labelled with their id and colour.
+    this.lanes.forEach((lane, i) => {
       out.push({
-        metricId: '__instructors',
-        name: 'Instructors',
-        color: '#94a3b8',
-        startY: this.layout.pressY - ROW_HEIGHT / 2,
-        height: ROW_HEIGHT,
+        metricId: `__instructor:${lane.id}`,
+        name: lane.id,
+        color: lane.color,
+        startY: this.layout.laneYs[i] - LANE_HEIGHT / 2,
+        height: LANE_HEIGHT,
       });
-    }
+    });
     return out;
   }
 
@@ -1179,26 +1197,34 @@ export class TimelineScene {
     }
   }
 
-  /** Instructor presses: start = right-pointing triangle, stop = square,
-   *  in the instructor's colour; hollow when the press changed nothing. */
+  /** One lane per instructor: a faint guide line in their colour, and their
+   *  presses on it (start = right-pointing triangle, stop = square; hollow
+   *  when the press changed nothing). */
   private drawPresses(): void {
     this.pressLayer.removeChildren();
-    const y = this.layout.pressY;
     const s = PRESS_SIZE;
     const hit = new Rectangle(-s - 4, -s - 4, (s + 4) * 2, (s + 4) * 2);
-    for (const p of this.presses) {
-      if (!this.inRange(p.frame)) continue;
-      const g = new Graphics();
-      if (p.action === 'start') g.poly([-s, -s, s, 0, -s, s]);
-      else g.rect(-s + 1, -s + 1, (s - 1) * 2, (s - 1) * 2);
-      if (p.counted) g.fill({ color: p.color }).stroke({ color: COLOR.outline, width: 1 });
-      else g.stroke({ color: p.color, width: 1.5, alpha: 0.7 });
-      g.x = this.edgeX(p.frame);
-      g.y = y;
-      g.hitArea = hit;
-      this.attachSnapTarget(g, p.id, p.frame, 'press', p.action === 'stop' && p.counted);
-      this.pressLayer.addChild(g);
-    }
+    const w = (this.rangeEnd - this.rangeStart) * this.pixelsPerFrame;
+    this.lanes.forEach((lane, i) => {
+      const y = this.layout.laneYs[i];
+      const color = hexToInt(lane.color);
+      const guide = new Graphics();
+      guide.moveTo(0, y).lineTo(w, y).stroke({ color, width: 1, alpha: 0.22 });
+      this.pressLayer.addChild(guide);
+      for (const p of lane.presses) {
+        if (!this.inRange(p.frame)) continue;
+        const g = new Graphics();
+        if (p.action === 'start') g.poly([-s, -s, s, 0, -s, s]);
+        else g.rect(-s + 1, -s + 1, (s - 1) * 2, (s - 1) * 2);
+        if (p.counted) g.fill({ color }).stroke({ color: COLOR.outline, width: 1 });
+        else g.fill({ color: COLOR.panel }).stroke({ color, width: 1.5, alpha: 0.8 });
+        g.x = this.edgeX(p.frame);
+        g.y = y;
+        g.hitArea = hit;
+        this.attachSnapTarget(g, p.id, p.frame, 'press', p.action === 'stop' && p.counted);
+        this.pressLayer.addChild(g);
+      }
+    });
   }
 
   /**
@@ -1235,7 +1261,8 @@ export class TimelineScene {
   /** Drill-end adjust: frames the end snaps to (stop presses, other calls). */
   private snapFrames(): number[] {
     return [
-      ...this.presses.filter((p) => p.action === 'stop' && p.counted).map((p) => p.frame),
+      ...this.lanes.flatMap((l) => l.presses)
+        .filter((p) => p.action === 'stop' && p.counted).map((p) => p.frame),
       ...this.alternativeEnds.map((a) => a.frame),
     ];
   }

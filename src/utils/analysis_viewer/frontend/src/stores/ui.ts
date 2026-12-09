@@ -69,7 +69,7 @@ export const useUIStore = defineStore('ui', () => {
     podAdjustFrame.value = null;
   }
 
-  // Live streams: instructors whose presses are hidden on the timeline
+  // Live streams: instructors whose lanes are hidden on the timeline
   // (not persisted: instructor ids differ per session).
   const hiddenInstructors = ref<string[]>([]);
 

@@ -12,6 +12,7 @@
             :key="m.metricId"
             class="metric-label"
             :style="{ top: `${m.startY + m.height / 2}px` }"
+            :title="m.metricId.startsWith('__instructor:') ? `Instructor ${m.name}` : m.name"
           >
             <span class="swatch" :style="{ background: m.color }"></span>
             <span class="name">{{ m.name }}</span>
@@ -70,11 +71,12 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useSessionStore } from '@/stores/session';
 import { usePlaybackStore } from '@/stores/playback';
 import { useUIStore } from '@/stores/ui';
-import { hexToInt, instructorColor, instructorOrder } from '@/theme/tokens';
+import { instructorColor, instructorOrder } from '@/theme/tokens';
 import type { InstructorPress, TimelineItem } from '@/types/models';
 import {
   TimelineScene,
   type HoverPayload,
+  type InstructorLane,
   type MetricLabelInfo,
 } from './TimelineScene';
 
@@ -247,27 +249,29 @@ function pushData(): void {
       : null,
     totalFrames: session.session.video.total_frames,
     metricIds: session.session.metrics.map((m) => m.metric_id),
-    presses: pressMarks(),
+    lanes: instructorLanes(),
     alternativeEnds: session.session.flags
       .filter((f) => f.type === 'drill_end_candidate' && f.frame != null)
       .map((f) => ({ flagId: f.flag_id, frame: f.frame as number })),
   });
 }
 
-// Live streams: the shown instructors' presses ("press_<index>" ids).
-function pressMarks() {
+// Live streams: a lane for each instructor shown in the Instructors list,
+// in the list's order, holding their presses ("press_<index>" ids).
+function instructorLanes(): InstructorLane[] {
   const c = session.session?.session_control;
   if (!c) return [];
-  const order = instructorOrder(c.started_by, c.presses);
-  return c.presses.flatMap((p, i) =>
-    p.frame == null || ui.hiddenInstructors.includes(p.instructor_id)
+  return instructorOrder(c.started_by, c.presses).flatMap((who, i) =>
+    ui.hiddenInstructors.includes(who)
       ? []
       : [{
-          id: `press_${i}`,
-          action: p.action,
-          frame: p.frame,
-          color: hexToInt(instructorColor(order.indexOf(p.instructor_id))),
-          counted: p.counted,
+          id: who,
+          color: instructorColor(i),
+          presses: c.presses.flatMap((p, k) =>
+            p.instructor_id !== who || p.frame == null
+              ? []
+              : [{ id: `press_${k}`, action: p.action, frame: p.frame, counted: p.counted }],
+          ),
         }],
   );
 }
@@ -360,6 +364,10 @@ function drillTooltipLabel(id: string): string | null {
     return `Drill start · frame ${dw.start_frame} · ${dw.start_time_sec.toFixed(2)}s`;
   }
   if (id === 'drill_end') {
+    // The drill-end flag's title says what the end rests on (the call heard,
+    // an instructor's stop, an adjustment).
+    const title = session.flagById.get('drill_end_info')?.title;
+    if (title) return `${title} · ${dw.end_time_sec.toFixed(2)}s`;
     const tag = dw.end_uncertain ? ' (uncertain)' : '';
     return `Drill end · frame ${dw.end_frame} · ${dw.end_time_sec.toFixed(2)}s${tag}`;
   }
@@ -680,17 +688,17 @@ onBeforeUnmount(() => {
   overflow: hidden;
 }
 .pod-adjust-hint {
-  color: #c084fc;
+  color: var(--color-pod-text);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 .pod-adjust-hint.drill-kind {
-  color: #86efac;
+  color: var(--color-drill);
 }
 .pod-confirm {
-  border: 1px solid #c084fc !important;
+  border: 1px solid var(--color-pod-text) !important;
   border-radius: 4px;
-  color: #c084fc !important;
+  color: var(--color-pod-text) !important;
   font-weight: 600;
 }
 .pod-cancel {

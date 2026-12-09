@@ -12,7 +12,6 @@ import {
   restoreFlag,
   setDrillEnd,
   setPodFrame,
-  setReferenceInstructor,
 } from '@/api/client';
 
 export const useSessionStore = defineStore('session', () => {
@@ -114,12 +113,6 @@ export const useSessionStore = defineStore('session', () => {
     return _mutate(() => setDrillEnd(key, frame));
   }
 
-  async function chooseReferenceInstructor(instructorId: string | null): Promise<boolean> {
-    const key = sessionPathKey();
-    if (!key) return false;
-    return _mutate(() => setReferenceInstructor(key, instructorId));
-  }
-
   return {
     session,
     loading,
@@ -135,6 +128,5 @@ export const useSessionStore = defineStore('session', () => {
     unbinFlag,
     adjustPodFrame,
     adjustDrillEnd,
-    chooseReferenceInstructor,
   };
 });

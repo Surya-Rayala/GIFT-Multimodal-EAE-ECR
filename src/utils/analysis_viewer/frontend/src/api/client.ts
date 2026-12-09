@@ -118,20 +118,6 @@ export function setDrillEnd(sessionPath: string, frame: number | null): Promise<
   return postJson<AnalysisSession>('/drill/end', { path: sessionPath, frame });
 }
 
-/**
- * Choose (id) or reset (null) the reference instructor of a live-stream
- * session: with no "room clear" call heard, the drill ends at their stop.
- */
-export function setReferenceInstructor(
-  sessionPath: string,
-  instructorId: string | null,
-): Promise<AnalysisSession> {
-  return postJson<AnalysisSession>('/session/reference', {
-    path: sessionPath,
-    instructor_id: instructorId,
-  });
-}
-
 export function fetchHealth(): Promise<{ ok: boolean; service: string }> {
   return getJson(`/health`);
 }

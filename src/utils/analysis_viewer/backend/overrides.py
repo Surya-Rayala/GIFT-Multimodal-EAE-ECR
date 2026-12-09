@@ -8,8 +8,6 @@ adjustments made in the viewer are layered on top from a sibling sidecar,
       "schema_version": "1.0",
       "pod_frame_override": 671 | null,   // instructor-set POD frame
       "drill_end_override": 1830 | null,  // instructor-adjusted drill end
-      "reference_instructor": "alice" | null,  // live streams: whose stop
-                                               // press ends a drill with no call
       "deleted_flag_ids": ["pod_flagging_2_3_f671", ...]
     }
 
@@ -18,9 +16,6 @@ adjustments made in the viewer are layered on top from a sibling sidecar,
 ``apply_overrides`` merges the sidecar into a freshly-loaded session payload,
 in order:
 
-- ``reference_instructor`` (no call heard, no ``drill_end_override``) moves
-  the drill end to that instructor's stop press and recomputes like a
-  drill-end override.
 - ``drill_end_override`` re-runs every window-dependent metric from the run
   caches with the adjusted end frame and re-detects the POD inside the new
   window.
@@ -63,8 +58,6 @@ def load_overrides(session_json_path: str) -> Dict[str, Any]:
     if not isinstance(data, dict):
         data = {}
     data.setdefault("schema_version", OVERRIDES_SCHEMA_VERSION)
-    ref = data.get("reference_instructor")
-    data["reference_instructor"] = (str(ref).strip() or None) if ref is not None else None
     # The sidecar is hand-editable — coerce defensively so a bad value can
     # never make session loading fail.
     for key in ("pod_frame_override", "drill_end_override"):
@@ -86,7 +79,6 @@ def save_overrides(session_json_path: str, overrides: Dict[str, Any]) -> str:
         "schema_version": OVERRIDES_SCHEMA_VERSION,
         "pod_frame_override": overrides.get("pod_frame_override"),
         "drill_end_override": overrides.get("drill_end_override"),
-        "reference_instructor": overrides.get("reference_instructor"),
         "deleted_flag_ids": list(overrides.get("deleted_flag_ids") or []),
     }
     # Atomic write (temp + rename) so a concurrent load can never observe a
@@ -109,22 +101,18 @@ def apply_overrides(data: Dict[str, Any]) -> None:
     overrides = load_overrides(session_json_path) if session_json_path else {
         "schema_version": OVERRIDES_SCHEMA_VERSION,
         "pod_frame_override": None, "drill_end_override": None,
-        "reference_instructor": None, "deleted_flag_ids": [],
+        "deleted_flag_ids": [],
     }
     data["overrides"] = overrides
     overrides.setdefault("notices", [])
     data["flag_bin"] = []
 
-    # Order matters: (1) the drill end — an explicit override, else the
-    # reference instructor's stop when no call was heard — re-runs the
-    # window-dependent metrics and re-detects POD; (2) an explicit instructor
-    # POD frame then replaces the POD block; (3) flag deletions recalc on top.
+    # Order matters: (1) the drill end re-runs the window-dependent metrics and
+    # re-detects POD; (2) an explicit instructor POD frame then replaces the
+    # POD block; (3) flag deletions recalc on top.
     drill_end = overrides.get("drill_end_override")
-    reference = overrides.get("reference_instructor")
     if drill_end is not None:
         _apply_drill_end_override(data, int(drill_end))
-    elif reference:
-        drill_end = _apply_reference_instructor(data, reference)
 
     pod_frame = overrides.get("pod_frame_override")
     if pod_frame is not None:
@@ -159,48 +147,6 @@ def _apply_drill_end_override(data: Dict[str, Any], end_frame: int) -> None:
                                  "drill end", end_frame, str(exc))
         return
     data.setdefault("overrides", {}).setdefault("notices", []).extend(notices)
-
-
-def end_from_speech(dw: Dict[str, Any]) -> bool:
-    """The engine's drill end rests on a heard "room clear" call (sessions
-    from before ``end_source`` existed: any certain end)."""
-    source = dw.get("end_source")
-    return source == "speech" or (source is None and not dw.get("end_uncertain"))
-
-
-def reference_stop_frame(data: Dict[str, Any], instructor_id: str) -> Optional[int]:
-    """Frame of the instructor's last counted stop press, if any."""
-    presses = (data.get("session_control") or {}).get("presses") or []
-    stops = [p for p in presses
-             if p.get("instructor_id") == instructor_id and p.get("action") == "stop"
-             and p.get("counted") and p.get("frame") is not None]
-    return int(stops[-1]["frame"]) if stops else None
-
-
-def _apply_reference_instructor(data: Dict[str, Any], instructor_id: str) -> Optional[int]:
-    """With no call heard, the drill end is the reference instructor's stop.
-    Returns the end frame applied (None when the end did not move)."""
-    dw = data.get("drill_window") or {}
-    notices = data.setdefault("overrides", {}).setdefault("notices", [])
-    if end_from_speech(dw):
-        dw["reference_instructor"] = instructor_id
-        return None
-    frame = reference_stop_frame(data, instructor_id)
-    if frame is None or frame <= int(dw.get("start_frame") or 1):
-        # The end keeps resting on the stop it was at (and keeps its label).
-        notices.append(f"{instructor_id} has no stop press after the drill start; "
-                       "the drill end was not moved.")
-        return None
-    if frame == int(dw.get("end_frame") or 0):
-        dw["reference_instructor"] = instructor_id
-        return None
-    _apply_drill_end_override(data, frame)
-    dw = data.get("drill_window") or {}
-    if dw.get("end_frame") == frame:
-        dw.update(end_uncertain=True, end_source="instructor_stop",
-                  reference_instructor=instructor_id,
-                  decision_reason=f"no_clearance_phrase_found; ended_at_stop_of_{instructor_id}")
-    return frame
 
 
 def _apply_pod_frame_override(data: Dict[str, Any], pod_frame: int,

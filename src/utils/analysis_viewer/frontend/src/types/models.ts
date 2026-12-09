@@ -325,8 +325,6 @@ export type AnalysisOverrides = {
   schema_version: string;
   pod_frame_override: number | null;
   drill_end_override?: number | null;
-  /** Live streams: whose stop press ends a drill with no call heard. */
-  reference_instructor?: string | null;
   deleted_flag_ids: string[];
   pod_recompute_error?: string;
   drill_recompute_error?: string;
@@ -362,10 +360,11 @@ export type DrillWindow = {
   /** 'instructor' after a drill-end adjustment (absent on engine output). */
   source?: string;
   /** What the end rests on: 'speech' (the call), 'instructor_stop' (the
-   *  reference instructor's stop, no call heard), 'last_frame', or
+   *  stop of an instructor, no call heard), 'last_frame', or
    *  'instructor' (set in the viewer). */
   end_source?: string;
-  /** Live streams: the instructor whose stop ends a drill with no call. */
+  /** Live streams, no call heard: the instructor whose stop press the end
+   *  rests on (the first to press start, or the next who pressed stop). */
   reference_instructor?: string | null;
 };
 
@@ -388,6 +387,7 @@ export type InstructorPress = {
 export type SessionControl = {
   session_id: string | null;
   started_by: string[];
+  /** The first instructor to press start. */
   reference_instructor: string | null;
   /** instructor_stop | ended_by_gift | stream_ended | max_* caps */
   end_reason: string;

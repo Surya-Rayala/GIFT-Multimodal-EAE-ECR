@@ -16,7 +16,7 @@
       <section v-if="activeTab === 'summary'" class="summary">
         <template v-if="selection">
           <header class="selection-header">
-            <span class="kind-pill" :style="{ background: pillColor }">{{ pillLabel }}</span>
+            <span class="kind-pill" :style="{ background: pillColor, color: inkOn(pillColor) }">{{ pillLabel }}</span>
             <h4>{{ selection.title }}</h4>
             <p v-if="selection.subtitle" class="muted small">{{ selection.subtitle }}</p>
           </header>
@@ -81,6 +81,7 @@ import { computed, ref, watch } from 'vue';
 import { useSessionStore } from '@/stores/session';
 import { useUIStore } from '@/stores/ui';
 import { metricColor, SEVERITY_COLOR } from '@/theme/tokens';
+import { inkOn } from '@/theme/palette';
 import type { MetricRecord } from '@/types/models';
 import {
   formatFrame,
