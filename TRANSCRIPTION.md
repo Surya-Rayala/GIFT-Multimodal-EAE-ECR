@@ -33,7 +33,7 @@ way in the Analysis Viewer.
 **No call heard.** If the audio ends (or a live stream is cut) before a confirmed call,
 the end is marked uncertain. A recorded video then ends at its last frame; a live stream
 ends at the reference instructor's stop press (the instructor who pressed start first,
-changeable in the viewer).
+or the next who pressed stop if they never did; changeable in the viewer).
 
 ## Speech recognition
 

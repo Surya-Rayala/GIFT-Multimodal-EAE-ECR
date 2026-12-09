@@ -478,8 +478,8 @@ reference, because what counts as good varies from room to room.
 
 ### Instructor adjustments
 
-Adjustments are saved to `{title}_AnalysisOverrides.json`, and every score they affect
-is recomputed from the caches at once:
+Adjustments are saved to `{title}_AnalysisOverrides.json` (they survive a reload, and
+*Reset* undoes each one), and every score they affect is recomputed from the caches at once:
 
 - **Flags**: delete a wrong flag into a bin; its metric is re-scored without it.
   Restoring it reverts the score.
@@ -492,7 +492,8 @@ is recomputed from the caches at once:
   timeline; the sectors and both POD scores are recomputed.
 - **Instructors** (live streams): the *Instructors* list shows each instructor's
   presses; click one to seek. *End here* sets the drill end to that instructor's stop.
-  The *reference* instructor decides where a drill with no "room clear" ends.
+  The *reference* instructor decides where a drill with no "room clear" ends; only an
+  instructor who pressed stop can be chosen.
 
 ### Host it on the network
 
@@ -501,7 +502,7 @@ folders, so people open sessions from their own laptops or tablets:
 
 ```bash
 python -m src.utils.analysis_viewer --serve --outputs-root /path/to/output
-# options: --host (default 0.0.0.0), --port (default 8000), --rebuild
+# options: --host (default 0.0.0.0), --port (default 8000), --rebuild (force a UI rebuild)
 ```
 
 It prints the address to share. Open a session by adding its folder path on the host:

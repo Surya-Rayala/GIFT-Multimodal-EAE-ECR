@@ -187,7 +187,7 @@ def _apply_reference_instructor(data: Dict[str, Any], instructor_id: str) -> Opt
         return None
     frame = reference_stop_frame(data, instructor_id)
     if frame is None or frame <= int(dw.get("start_frame") or 1):
-        dw["reference_instructor"] = instructor_id
+        # The end keeps resting on the stop it was at (and keeps its label).
         notices.append(f"{instructor_id} has no stop press after the drill start; "
                        "the drill end was not moved.")
         return None

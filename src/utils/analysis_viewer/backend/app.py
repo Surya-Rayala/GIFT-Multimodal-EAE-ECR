@@ -80,7 +80,9 @@ def create_app() -> FastAPI:
         index_file = os.path.join(dist, "index.html")
 
         def spa() -> FileResponse:
-            return FileResponse(index_file)
+            # no-cache: browsers check back each load, so a rebuilt UI shows
+            # at once (the hashed /assets/* files can be cached freely).
+            return FileResponse(index_file, headers={"Cache-Control": "no-cache"})
 
         for path in ("/", "/analysis", "/analysis/", "/compare", "/compare/"):
             app.add_api_route(path, spa, methods=["GET"], include_in_schema=False)

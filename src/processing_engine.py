@@ -64,7 +64,7 @@ from .orientation import (
 from .utils.audio import attach_audio_in_place, has_audio_stream
 from .utils.config import load_config, load_vmeta
 from .utils.media_source import is_stream_url, redact_url, safe_basename
-from .session_control import SessionControl, place_presses
+from .session_control import SessionControl, place_presses, stop_ending_the_drill
 from .utils.stream_ingest import StreamError, StreamIngest
 from .utils.run_info import load_run_info, make_run_id, save_run_info
 from .utils.run_metadata import load_run_metadata, save_run_metadata
@@ -1727,9 +1727,9 @@ class ProcessingEngine:
                     "; clamped_to_stream_end" if is_stream else "; clamped_to_last_frame")
 
         # What the drill end rests on. With no drill-end call heard, a stream's
-        # end is the reference instructor's stop press (by default the one who
-        # started the session): still marked uncertain, and movable in the
-        # viewer like any end.
+        # end is the reference instructor's stop press: the one who started the
+        # session, or the next in start order who pressed stop when they did
+        # not. Still marked uncertain, and movable in the viewer like any end.
         session_info: Optional[Dict[str, Any]] = None
         if is_stream:
             snap = self.session.snapshot()
@@ -1747,10 +1747,14 @@ class ProcessingEngine:
         ref = (session_info or {}).get("reference_instructor")
         drill_window.reference_instructor = ref
         if drill_window.end_uncertain and ref:
-            stops = [p for p in session_info["presses"]
-                     if p["instructor_id"] == ref and p["action"] == "stop" and p["counted"]]
-            ref_frame = stops[-1]["frame"] if stops else None
-            if ref_frame and int(drill_window.start_frame) < int(ref_frame) <= processed_frames:
+            who, ref_frame = stop_ending_the_drill(
+                session_info["presses"], session_info["started_by"],
+                int(drill_window.start_frame), int(processed_frames))
+            if who is not None:
+                if who != ref:
+                    drill_window.decision_reason += f"; no_stop_from_{ref}"
+                    ref = who
+                drill_window.reference_instructor = ref
                 drill_window.end_frame = int(ref_frame)
                 drill_window.end_time_sec = drill_window.end_frame / fps if fps > 0 else None
                 drill_window.end_source = "instructor_stop"

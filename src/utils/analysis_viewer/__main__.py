@@ -51,6 +51,20 @@ def _lan_ip() -> str:
         s.close()
 
 
+def _dist_is_stale() -> bool:
+    """True when the built frontend is missing or older than any of its
+    sources (after a pull, say), so ``--serve`` never shows an outdated UI."""
+    index = DIST_DIR / "index.html"
+    if not index.is_file():
+        return True
+    built = index.stat().st_mtime
+    sources = [FRONTEND_DIR / name for name in
+               ("index.html", "package.json", "vite.config.ts", "tsconfig.json")]
+    sources += (FRONTEND_DIR / "src").rglob("*")
+    return any(p.is_file() and not p.name.startswith(".") and p.stat().st_mtime > built
+               for p in sources)
+
+
 def _serve(
     host: str,
     port: int,
@@ -60,17 +74,17 @@ def _serve(
 ) -> None:
     """Host the viewer as a LAN web app served from a single origin.
 
-    Builds the Vue frontend once (Node auto-provisioned), then runs the FastAPI
-    sidecar bound to ``host:port`` serving both the UI and the API. People open a
-    specific session by deep-linking its host path:
-    ``/?run=/abs/path/to/<run_folder>``.
+    Builds the Vue frontend when its sources changed (Node auto-provisioned),
+    then runs the FastAPI sidecar bound to ``host:port`` serving both the UI
+    and the API. People open a specific session by deep-linking its host path:
+    ``/analysis/?run=/abs/path/to/<run_folder>``.
 
     Access is restricted to session folders under ``outputs_root`` only when one
     is given (``--outputs-root``); without it any run folder path is accepted.
     ``browse_root`` (unrestricted mode) only pre-fills Compare's run list.
     """
-    if rebuild or not (DIST_DIR / "index.html").is_file():
-        print(f"[{LABEL}] building frontend (one-time)…")
+    if rebuild or _dist_is_stale():
+        print(f"[{LABEL}] building frontend…")
         runtime = prepare_runtime(LABEL)
         build_env = dict(runtime["env"])
         npm = str(runtime["npm"])
@@ -207,7 +221,7 @@ def main() -> None:
     parser.add_argument(
         "--rebuild",
         action="store_true",
-        help="Force a frontend rebuild before serving (otherwise reuse dist/).",
+        help="Force a frontend rebuild before serving (otherwise dist/ is rebuilt only when its sources changed).",
     )
     args = parser.parse_args()
 

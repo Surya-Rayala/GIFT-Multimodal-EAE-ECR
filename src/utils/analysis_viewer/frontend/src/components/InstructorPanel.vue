@@ -14,16 +14,22 @@
             <span class="swatch" :style="{ background: row.color }" />
             <span class="name">{{ row.id }}</span>
           </label>
+          <!-- Only a stop press can end the drill, so only those who pressed
+               stop after the drill start can be the reference. -->
           <label
             class="ref"
-            :class="{ disabled: !row.started }"
-            :title="row.started ? 'Use as the reference instructor' : 'Never pressed start'"
+            :class="{ disabled: row.stopFrame == null }"
+            :title="!row.started
+              ? 'Never pressed start'
+              : row.stopFrame == null
+                ? 'No stop press after the drill start'
+                : 'Use as the reference instructor'"
           >
             <input
               type="radio"
               name="reference-instructor"
               :checked="row.id === reference"
-              :disabled="!row.started || busy"
+              :disabled="row.stopFrame == null || busy"
               @change="session.chooseReferenceInstructor(row.id)"
             />
             reference
@@ -44,8 +50,10 @@
           <button
             v-if="row.stopFrame != null"
             class="end-here"
-            title="Set the drill end to this instructor's stop (metrics recompute)"
-            :disabled="busy"
+            :title="row.stopFrame === endFrame
+              ? 'The drill already ends at this stop'
+              : 'Set the drill end to this instructor\'s stop (metrics recompute)'"
+            :disabled="busy || row.stopFrame === endFrame"
             @click="session.adjustDrillEnd(row.stopFrame)"
           >
             End here
@@ -58,7 +66,7 @@
       <button
         v-if="session.session?.overrides?.reference_instructor"
         class="reset"
-        title="Back to the instructor who pressed start first"
+        title="Back to the automatic choice"
         :disabled="busy"
         @click="session.chooseReferenceInstructor(null)"
       >
@@ -114,27 +122,43 @@ const rows = computed(() => {
   });
 });
 
+// Why the analysis stopped (not the drill end, which is set below).
 const END_REASON: Record<string, string> = {
-  instructor_stop: 'Ended when the last instructor pressed stop.',
-  ended_by_gift: 'Ended by GIFT.',
-  stream_ended: 'Ended when the stream stopped.',
-  max_after_drill_end: 'Ended by the time limit after the drill end (nobody pressed stop).',
-  max_after_entry: 'Ended by the time limit after the first entry (no drill end heard).',
-  max_duration: 'Ended by the maximum session length.',
-  max_frames_after_first_entry: 'Ended by the frame limit after the first entry.',
+  instructor_stop: 'The analysis ran until the last instructor pressed stop.',
+  ended_by_gift: 'The analysis ran until GIFT ended the session.',
+  stream_ended: 'The analysis ran until the stream stopped.',
+  max_after_drill_end: 'The analysis stopped at the time limit after the drill end (nobody pressed stop).',
+  max_after_entry: 'The analysis stopped at the time limit after the first entry (no drill end heard).',
+  max_duration: 'The analysis stopped at the maximum session length.',
+  max_frames_after_first_entry: 'The analysis stopped at the frame limit after the first entry.',
 };
 
 const endLine = computed(() => {
   const r = control.value?.end_reason ?? '';
-  return END_REASON[r] ?? (r ? `Ended: ${r.replace(/_/g, ' ')}.` : '');
+  return END_REASON[r] ?? (r ? `The analysis stopped: ${r.replace(/_/g, ' ')}.` : '');
 });
+
+const endFrame = computed(() => session.session?.drill_window?.end_frame ?? null);
 
 const refHint = computed(() => {
   const dw = session.session?.drill_window;
+  if (dw?.end_source === 'instructor') {
+    return 'The drill end was set by hand (Reset on the drill-end flag undoes it).';
+  }
   const fromSpeech =
     dw?.end_source === 'speech' || (dw?.end_source == null && !dw?.end_uncertain);
-  return fromSpeech
-    ? "The drill end comes from the drill-end call heard; the reference instructor's stop is used only when no call is heard."
+  if (fromSpeech) {
+    return "The drill end comes from the drill-end call heard; the reference instructor's stop is used only when no call is heard.";
+  }
+  // The engine's reference is the first to press start; when they pressed
+  // no stop, the next in start order who did stands in.
+  const first = control.value?.started_by?.[0];
+  const ref = dw?.reference_instructor;
+  const standIn =
+    dw?.end_source === 'instructor_stop' && !session.session?.overrides?.reference_instructor &&
+    first && ref && first !== ref;
+  return standIn
+    ? `No drill-end call was heard: the drill ends at ${ref}'s stop (${first}, who started first, pressed no stop).`
     : "No drill-end call was heard: the drill ends at the reference instructor's stop.";
 });
 

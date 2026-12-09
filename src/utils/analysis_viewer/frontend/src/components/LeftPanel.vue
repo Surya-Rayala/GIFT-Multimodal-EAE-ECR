@@ -73,7 +73,13 @@
               />
               <span class="severity" :class="f.severity">{{ f.severity }}</span>
               <span class="title">{{ f.title }}</span>
-              <template v-if="adjustActionFor(f)">
+              <!-- With Reset showing, the buttons take their own line so the
+                   title keeps the row's width. -->
+              <span
+                v-if="adjustActionFor(f)"
+                class="flag-actions"
+                :class="{ stacked: !!adjustActionFor(f)!.reset }"
+              >
                 <button
                   class="flag-adjust"
                   :class="{ 'drill-kind': f.type === 'drill_end' || f.type === 'drill_end_candidate' }"
@@ -92,7 +98,7 @@
                 >
                   ⟲ Reset
                 </button>
-              </template>
+              </span>
               <button
                 v-if="f.severity !== 'info'"
                 class="flag-del"
@@ -512,7 +518,7 @@ ul {
   opacity: 0.35;
   cursor: default;
 }
-.flag-adjust + .flag-del {
+.flag-actions + .flag-del {
   margin-left: 4px;
 }
 
@@ -560,6 +566,7 @@ ul {
 
 .flag-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 5px 6px;
@@ -589,7 +596,18 @@ ul {
 }
 .flag-row .title {
   flex: 1;
+  min-width: 0;
   word-break: break-word;
+}
+.flag-actions {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+.flag-actions.stacked {
+  flex-basis: 100%;
+  justify-content: flex-end;
+  margin-top: -4px;
 }
 code {
   background: var(--color-border);

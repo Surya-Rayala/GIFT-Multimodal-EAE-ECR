@@ -16,7 +16,7 @@ from pydantic import BaseModel
 
 from ..config import enforce_under_root
 from ..loader import SessionLoadError, collect_whitelist_paths, load_session
-from ..overrides import load_overrides, save_overrides
+from ..overrides import load_overrides, reference_stop_frame, save_overrides
 from ..security import WHITELIST
 
 router = APIRouter()
@@ -177,6 +177,12 @@ def set_reference_instructor(req: ReferenceRequest) -> Dict[str, Any]:
              ((data.get("session_control") or {}).get("presses") or [])}
     if who is not None and who not in known:
         raise HTTPException(status_code=400, detail=f"unknown instructor {who!r}")
+    if who is not None:
+        stop = reference_stop_frame(data, who)
+        start = int((data.get("drill_window") or {}).get("start_frame") or 1)
+        if stop is None or stop <= start:
+            raise HTTPException(status_code=400,
+                                detail=f"{who} has no stop press after the drill start")
 
     overrides = load_overrides(json_path)
     overrides["reference_instructor"] = who

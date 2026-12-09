@@ -49,8 +49,10 @@ stop the analysis from their tablets through GIFT; the calls are in
   Viewer, and later calls are offered as alternative ends. The scores equal those of a
   run that stopped exactly at the drill end.
 - **No call heard:** the drill ends at the **reference instructor's** stop press and is
-  marked uncertain. The reference is the instructor who pressed start first; the
-  Analysis Viewer can pick another or move the end.
+  marked uncertain. The reference is the instructor who pressed start first or, if they
+  never pressed stop, the next one in start order who did. With no stop press at all,
+  the drill ends at the last received frame. The Analysis Viewer can pick another
+  reference or move the end.
 
 ## When it ends
 
@@ -58,8 +60,8 @@ stop the analysis from their tablets through GIFT; the calls are in
 |---|---|---|
 | `instructor_stop` | the last instructor who pressed start pressed stop | results |
 | `ended_by_gift` | GIFT called `end_session()` while running | results |
-| `max_after_drill_end` | nobody pressed stop within `stream_max_after_drill_end_sec` (120 s) of the confirmed "room clear" | results |
-| `max_after_entry` | no "room clear" and no stop within `stream_max_after_entry_sec` (600 s) of the first entry | results |
+| `max_after_drill_end` | not every instructor who started pressed stop within `stream_max_after_drill_end_sec` (120 s) of the confirmed "room clear" | results |
+| `max_after_entry` | no "room clear", and not every instructor pressed stop, within `stream_max_after_entry_sec` (600 s) of the first entry | results |
 | `max_duration` | `stream_max_duration_sec` (1 h) of stream processed | results |
 | `stream_ended` | no data for `stream_idle_timeout_sec` (15 s): the sender finished or the link died | results |
 | `connect_timeout` | nothing arrived within `stream_connect_timeout_sec` (120 s) of the start press | `"error"` |
@@ -67,6 +69,10 @@ stop the analysis from their tablets through GIFT; the calls are in
 The session is **cancelled** (no results; `mt_initialize` returns `"cancelled"`) when
 nobody presses start within `stream_max_wait_sec`, or GIFT calls `end_session()` before
 the start.
+
+A stop that is never pressed doesn't hold the session open past these limits. Until
+then, `session_status` lists who still has to press stop (`active_instructors`), so
+GIFT can prompt them or call `end_session()`.
 
 - A stream that ends before "room clear" still writes every output. The drill window
   ends at the reference instructor's stop (or the last received frame) and is marked

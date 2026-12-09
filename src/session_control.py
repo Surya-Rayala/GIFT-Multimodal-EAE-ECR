@@ -30,7 +30,7 @@ import bisect
 import threading
 import time
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 # Session states, in order. ``waiting`` = armed, before the first start.
 IDLE, WAITING, RUNNING, FINISHING, DONE, CANCELLED = (
@@ -258,6 +258,22 @@ def place_presses(presses: List[Dict[str, Any]], arrivals: List[Optional[float]]
             "gift_time_ms": p.get("gift_time_ms"),
         })
     return out
+
+
+def stop_ending_the_drill(presses: List[Dict[str, Any]], started_by: List[str],
+                          start_frame: int, last_frame: int) -> Tuple[Optional[str], Optional[int]]:
+    """With no drill-end call heard, whose stop press ends the drill, and at
+    which frame. The reference is the instructor who pressed start first; when
+    they pressed no stop after the drill start, the next instructor in start
+    order who did stands in. ``(None, None)`` when nobody did. ``presses`` are
+    placed presses (``place_presses``); an instructor's last counted stop counts."""
+    for who in started_by:
+        frames = [p["frame"] for p in presses
+                  if p["instructor_id"] == who and p["action"] == "stop"
+                  and p["counted"] and p.get("frame")]
+        if frames and int(start_frame) < int(frames[-1]) <= int(last_frame):
+            return who, int(frames[-1])
+    return None, None
 
 
 def _as_ms(value: Any) -> Optional[float]:

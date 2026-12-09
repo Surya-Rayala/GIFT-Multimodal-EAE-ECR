@@ -825,6 +825,15 @@ export class TimelineScene {
         height: totalRows * ROW_HEIGHT,
       });
     }
+    // The drill lane: the drill-window band, the entries, and the drill
+    // start/end and POD markers.
+    out.push({
+      metricId: '__drill',
+      name: 'Drill',
+      color: '#86efac',
+      startY: this.layout.trackY,
+      height: this.layout.drillY + DRILL_DIAMOND - this.layout.trackY,
+    });
     if (this.presses.length) {
       out.push({
         metricId: '__instructors',

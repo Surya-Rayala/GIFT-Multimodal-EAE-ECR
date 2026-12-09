@@ -31,7 +31,7 @@
         <tbody>
           <tr><td>Frames</td><td>{{ dw.start_frame }} → {{ dw.end_frame }}</td></tr>
           <tr><td>Time</td><td>{{ dw.start_time_sec.toFixed(2) }}s → {{ dw.end_time_sec.toFixed(2) }}s</td></tr>
-          <tr v-if="dw.end_uncertain"><td>End</td><td>uncertain ({{ dw.decision_reason }})</td></tr>
+          <tr v-if="endFrom"><td>End from</td><td>{{ endFrom }}</td></tr>
         </tbody>
       </table>
     </section>
@@ -48,6 +48,22 @@ import { useSessionStore } from '@/stores/session';
 
 const session = useSessionStore();
 const dw = computed(() => session.session?.drill_window ?? null);
+
+// What the drill end rests on, in words.
+const endFrom = computed(() => {
+  const d = dw.value;
+  if (!d) return '';
+  const call = d.end_anchor?.call || 'room clear';
+  // end_source first: choosing a reference instructor also re-runs the
+  // metrics (source 'instructor') but the end is still that one's stop.
+  if (d.end_source === 'instructor_stop') {
+    return `${d.reference_instructor ?? 'the reference instructor'}'s stop (no call heard)`;
+  }
+  if (d.end_source === 'instructor' || d.source === 'instructor') return 'set by hand in the viewer';
+  if (d.decision_reason?.startsWith('drill_window_disabled')) return 'last frame (drill end detection off)';
+  if (d.end_source === 'last_frame' || d.end_uncertain) return 'last frame (no call heard)';
+  return `the '${call}' call`;
+});
 </script>
 
 <style scoped>
