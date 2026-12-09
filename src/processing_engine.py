@@ -778,7 +778,7 @@ class ProcessingEngine:
             self._run_lock.release()
 
     # ------------------------------------------------------------------
-    # Instructor control of stream sessions (XML-RPC; see STREAMING.md)
+    # Instructor control of stream sessions (XML-RPC; see GIFT_API.md)
     # ------------------------------------------------------------------
     def instructor_start(self, instructor_id, press_time_ms=""):
         """An instructor pressed start. The first start begins the analysis."""

@@ -25,7 +25,7 @@ Epoch milliseconds are sent as strings (`"1765200000000"`): XML-RPC integers are
 | Parameter | Type | Meaning |
 |---|---|---|
 | `messages` | array of strings | Not used: pass `[]`. |
-| `vmeta_paths` | array of strings | The session's `.vmeta.xml` files, one per camera. Each names a recorded video or a live stream URL ([vmeta format](README.md#vmetaxml-format)). |
+| `vmeta_paths` | array of strings | The session's `.vmeta.xml` files, one per camera. Each names a recorded video or a live stream URL ([vmeta format](README.md#the-vmeta-file)). |
 | `output_path` | string | The folder the session's results are written to. Created if missing. |
 
 | Returns | Meaning |

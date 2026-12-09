@@ -1,204 +1,156 @@
 # GIFT Multimodal EAE
 
-Python integration engine for processing session videos using metadata in a `.vmeta.xml` file. Person detection (RTMDet-m) + pose estimation (RTMPose-x, Halpe-26) run from the in-repo [`libs/giftpose/`](libs/giftpose/) library — pure PyTorch / numpy / opencv, no OpenMMLab dependencies at runtime.
+The External Assessment Engine (EAE) scores a team's room entry from video. It tracks
+each person, places them on a map of the room, finds the drill end from speech ("room
+clear"), and scores six entry metrics. GIFT drives it over XML-RPC; it also runs on its
+own for testing. Detection (RTMDet-m) and pose (RTMPose-x, Halpe-26) run from the in-repo
+[`libs/giftpose/`](libs/giftpose/) library: PyTorch, numpy and OpenCV, no OpenMMLab at
+runtime.
 
-**Building on the EAE from GIFT?** [GIFT_API.md](GIFT_API.md) is the API reference: the XML-RPC calls GIFT can make, their parameters and replies.
+| Document | For |
+|---|---|
+| **README.md** (this file) | Install, map a room, run the engine, view the results, the metrics |
+| [GIFT_API.md](GIFT_API.md) | GIFT developers: the XML-RPC calls, their parameters and replies |
+| [STREAMING.md](STREAMING.md) | Live streams: instructor start/stop, limits, settings, testing with a recorded video |
+| [TRANSCRIPTION.md](TRANSCRIPTION.md) | Speech recognition and how the drill end is found |
+| [MODELS.md](MODELS.md) | The pose model backends and sizes |
 
 ## Contents
 
-- [Requirements](#requirements)
 - [Installation](#installation)
-- [Desktop tools — the setup pipeline](#desktop-tools--the-setup-pipeline)
-  - [1. Map Markers](#1-map-markers)
-  - [2. Config Builder tool](#2-config-builder-tool)
-  - [3. Analysis Viewer](#3-analysis-viewer)
-- [GIFT API reference](GIFT_API.md): the calls GIFT makes, for GIFT developers
-- [Usage](#usage)
-- [Vmeta format](#vmetaxml-format)
-- [Config file](#config-file-spaceenvironment-metadata)
-- [Running the engine](#running-the-engine-backend)
-- [Running locally](#running-the-local-engine-without-gift)
-- [Live streams & instructor start/stop](#live-streams--instructor-startstop)
-  - [Stream input details (MPEG-TS over UDP, GoPro, …)](STREAMING.md)
-- [POD establishment & orientation metrics](#pod-establishment--orientation-metrics)
-
-## Requirements
-
-- **Conda (recent version)** — Anaconda, Miniconda, or Miniforge (recommended ≥ 24.x).
+- [The setup pipeline](#the-setup-pipeline)
+- [1. Map Markers](#1-map-markers)
+- [2. Config Builder](#2-config-builder)
+- [3. Running the engine](#3-running-the-engine)
+- [4. Analysis Viewer](#4-analysis-viewer)
+- [Metrics](#metrics)
 
 ## Installation
+
+Needs a recent Conda (Anaconda, Miniconda or Miniforge, 24.x or later).
 
 ```bash
 git clone https://github.com/Surya-Rayala/GIFT-Multimodal-EAE-ECR.git
 cd GIFT-Multimodal-EAE-ECR
 conda env create --file environment.yml            # macOS / Linux
-conda env create --file environment.windows.yml    # Windows (Python stack from pip; conda only for python/git/ffmpeg/rust — avoids win-64 DLL clashes)
+conda env create --file environment.windows.yml    # Windows
 conda activate gift-meae
-pip install --no-deps denoiser==0.1.5              # optional enable_denoise pre-ASR pass (post-step: its hydra-core<1.1 metadata conflicts with NeMo's hydra; inference needs only torch)
+pip install --no-deps denoiser==0.1.5              # optional: only for enable_denoise
 ```
 
-> If `Solving environment` hangs:
-> ```bash
-> conda install -n base conda-libmamba-solver -y
-> conda config --set solver libmamba
-> ```
-
-Drop your fine-tuned `models/pose.pth` and `models/detect-best-mAP.pth` (or any other names you point at via the vmeta config) into `models/`. Mmengine optimizer / EMA / metadata blobs are stripped in-memory at load time — no preprocessing step is required.
-
-### Hugging Face token
-
-The transcription pipeline pulls the NeMo Parakeet-TDT checkpoint (`nvidia/parakeet-tdt-0.6b-v2`, ~2.4 GB) from Hugging Face on first run, so a token is required. See [TRANSCRIPTION.md](TRANSCRIPTION.md) for the ASR pipeline details.
-
-Generate one at <https://huggingface.co/settings/tokens> (read scope is enough), then store it once with the CLI:
+If `Solving environment` hangs, switch to the libmamba solver:
 
 ```bash
-conda activate gift-meae
-hf auth login
-# paste the hf_xxxxxxxxxxxxxxxxxxxxxxxx token when prompted
+conda install -n base conda-libmamba-solver -y
+conda config --set solver libmamba
 ```
 
-This writes `~/.cache/huggingface/token`; every subsequent run picks it up automatically. Verify:
+**Model weights.** Put the fine-tuned `models/detect-best-mAP.pth` (detector) and
+`models/pose.pth` (pose) into `models/`. They are not in the repository. Training
+checkpoints load as they are.
+
+**Hugging Face token.** Speech recognition downloads NVIDIA Parakeet (~2.4 GB) from
+Hugging Face on the first run. Create a token with read scope at
+<https://huggingface.co/settings/tokens>, then store it once:
 
 ```bash
-python -c "from huggingface_hub import HfApi; print(HfApi().whoami())"
+hf auth login     # paste the hf_... token
+python -c "from huggingface_hub import HfApi; print(HfApi().whoami())"   # check
 ```
 
-Prints your Hugging Face username + email when the token is valid.
+**What the repository holds.** Source only. `input/` and `output/` ship empty,
+`models/` holds no weights, and the desktop apps build their `node_modules/`, `dist/`
+and `.build/` on first launch.
 
-### CUDA users
+### NVIDIA GPUs (CUDA)
 
-The conda env's PyTorch is **not guaranteed to be a CUDA build**, so verify and fix it.
-
-1. Make sure the CUDA Toolkit is installed, then check its version:
-
-   ```bash
-   nvcc --version    # the installed CUDA Toolkit version, e.g. "release 12.6"
-   ```
-
-   If `nvcc` isn't found, install the CUDA Toolkit from <https://developer.nvidia.com/cuda-downloads>. (Note: `nvidia-smi` shows only the *driver's* max-supported CUDA, not the installed toolkit — pick your `cu###` wheel below by `nvcc`, and it must not exceed the driver's CUDA in `nvidia-smi`.)
-
-   **Preferred: a CUDA 12.x toolkit (12.6, 12.8, or 12.9)** — torch 2.8 ships wheels exactly for these (`cu126` / `cu128` / `cu129`). If your toolkit is **newer than 12.9** (e.g. CUDA 13.x), there's no matching torch 2.8 wheel — install the **nearest lower** one, `cu129`. (It runs fine: the wheel bundles its own CUDA runtime and the driver is backward-compatible.)
-
-2. Confirm PyTorch actually sees the GPU:
-
-   ```bash
-   python -c "import torch; print(torch.cuda.is_available(), torch.version.cuda)"
-   ```
-
-   If this prints `True` and a CUDA version, you're done — skip to ONNX/TensorRT below.
-
-3. If it prints `False` / `None`, install the CUDA wheel **for the version this repo pins** — `torch 2.8.*` / `torchvision 0.23.*` / `torchaudio 2.8.*` (keep this version; a mismatch breaks the torchvision ABI, and torch 2.8 satisfies NeMo's `torch>=2.6`). Uninstall the current build, then from <https://pytorch.org/get-started/previous-versions/> grab the **v2.8.0** command whose `cu###` matches your `nvcc --version` toolkit:
-
-   Pick the `cu###` for your toolkit: **12.6 → `cu126`, 12.8 → `cu128`, 12.9 (or anything newer, e.g. 13.x) → `cu129`** (the highest torch 2.8 ships).
-
-   ```bash
-   pip uninstall -y torch torchvision torchaudio
-   # swap cu129 below for cu126 / cu128 to match YOUR `nvcc --version`:
-   pip install torch==2.8.0 torchvision==0.23.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cu129
-   ```
-
-For the optional ONNX-CUDA backend, swap `onnxruntime` for `onnxruntime-gpu`:
+The environment's PyTorch is not always a CUDA build. Check:
 
 ```bash
-pip install --force-reinstall onnxruntime-gpu
+python -c "import torch; print(torch.cuda.is_available(), torch.version.cuda)"
 ```
 
-For the TensorRT backend (`*.engine`), install `tensorrt` matching your CUDA version per NVIDIA's pip guide: <https://docs.nvidia.com/deeplearning/tensorrt/latest/installing-tensorrt/install-pip.html>.
-
-> **Precision:** prefer **fp32** engines (`trt_build --no-fp16`, see below) — fp16 trades accuracy for speed and has been observed to produce worse detections/pose on this model. If you *do* opt into fp16 on **TensorRT 10.12+**, it needs `onnxconverter-common` (newer TensorRT dropped the `FP16` builder flag for *strong typing*, so the fp16 engine is built from an fp16 ONNX); without it the build logs `Building an fp32 engine instead` and falls back to fp32 anyway:
-> ```bash
-> pip install onnxconverter-common
-> ```
-
-### Optional — accelerated runtime artifacts
-
-The engine runs straight off `*.pth`. To upgrade to a faster backend, export once:
+If it prints `False` or `None`, install the CUDA build of the pinned versions (torch
+2.8.0, torchvision 0.23.0, torchaudio 2.8.0; another version breaks torchvision). Pick
+the wheel from your CUDA Toolkit version (`nvcc --version`; install the toolkit from
+<https://developer.nvidia.com/cuda-downloads> if `nvcc` is missing): 12.6 -> `cu126`,
+12.8 -> `cu128`, 12.9 or newer -> `cu129`. Use `nvcc`, not `nvidia-smi`: `nvidia-smi` shows
+the highest CUDA the driver supports, which the wheel must not exceed.
 
 ```bash
-# ONNX 
-python -m libs.giftpose.export.onnx_export
-
-# TorchScript 
-python -m libs.giftpose.export.torchscript_export --device cpu  --verify
-python -m libs.giftpose.export.torchscript_export --device mps  --verify
-python -m libs.giftpose.export.torchscript_export --device cuda --verify   # NVIDIA
-
-# TensorRT (NVIDIA only, additional speedup) — auto-exports ONNX from .pth if the .onnx artifacts aren't already present.
-# Build fp32 engines (--no-fp16): fp16 can degrade detection/pose quality (spurious or
-# misplaced boxes). Drop --no-fp16 only if you've verified fp16 accuracy on your data.
-python -m libs.giftpose.export.trt_build --no-fp16
+pip uninstall -y torch torchvision torchaudio
+pip install torch==2.8.0 torchvision==0.23.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cu129
 ```
 
-The runtime auto-selects per device:
+For the ONNX-CUDA backend, `pip install --force-reinstall onnxruntime-gpu`. For TensorRT,
+install `tensorrt` for your CUDA version
+([NVIDIA's guide](https://docs.nvidia.com/deeplearning/tensorrt/latest/installing-tensorrt/install-pip.html)).
 
-| device | order |
+### Faster backends (optional)
+
+The engine runs straight from the `.pth` weights. Exported models run faster:
+
+```bash
+python -m libs.giftpose.export.onnx_export                              # ONNX
+python -m libs.giftpose.export.torchscript_export --device cuda --verify  # TorchScript (cpu / mps / cuda)
+python -m libs.giftpose.export.trt_build --no-fp16                      # TensorRT, NVIDIA only
+```
+
+Build TensorRT engines in fp32 (`--no-fp16`): fp16 has produced worse detections and
+poses with these models (fp16 on TensorRT 10.12+ also needs
+`pip install onnxconverter-common`). The engine picks the fastest backend present for its device:
+
+| `device` | Order |
 |---|---|
-| cuda | TensorRT (`*.engine`) → ONNX-CUDA-EP → TorchScript → PyTorch |
-| cpu  | ONNX-CPU-EP → TorchScript → PyTorch |
-| mps  | TorchScript-MPS → PyTorch (ONNX/CoreML skipped — graph fragments) |
+| `cuda` | TensorRT -> ONNX (CUDA) -> TorchScript -> PyTorch |
+| `cpu` | ONNX (CPU) -> TorchScript -> PyTorch |
+| `mps` | TorchScript (MPS) -> PyTorch |
 
-Confirm which backend gets picked **for a given device** — the choice is
-device-specific, so pass the device you actually run on (`cpu`, `cuda`, or `mps`):
+To see which one it picks (use your device instead of `mps`):
 
 ```bash
-# replace `mps` with `cpu` or `cuda` for your machine
 python -c "import sys; from libs.giftpose.runtime.autoselect import select_backend; print(type(select_backend('models/detect-best-mAP.pth', 'models/pose.pth', device=sys.argv[1])).__name__)" mps
 ```
 
-## Desktop tools — the setup pipeline
+## The setup pipeline
 
-Authoring a scenario is a short pipeline. Run the tools in this order; each one
-feeds the next:
+Run the tools in this order; each one feeds the next.
 
-1. **Map Markers** — `python -m src.utils.map_markers`
-   Place the room's floor markers on the map from tape measurements.
-2. **Config Builder** — `python -m src.utils.config_builder`
-   Map the room (camera points, entry zones, outline) or reuse a saved room, then
-   save the room's files and its `config.json`.
-3. **Run the engine** — `run_engine_local.py` (local) / `run_engine.py` (server) — see [Usage](#usage).
-4. **Analysis Viewer** — `python -m src.utils.analysis_viewer`
-   View and compare the results, and make instructor adjustments (POD mark, drill end, flag bin).
+1. **[Map Markers](#1-map-markers)** (`python -m src.utils.map_markers`): place the room's
+   floor markers on the map from tape measurements.
+2. **[Config Builder](#2-config-builder)** (`python -m src.utils.config_builder`): map
+   the room (camera points, entry zones, outline) and save its config.
+3. **[Run the engine](#3-running-the-engine)** (`run_engine.py` for GIFT,
+   `run_engine_local.py` on its own).
+4. **[Analysis Viewer](#4-analysis-viewer)** (`python -m src.utils.analysis_viewer`):
+   view and compare the results, and make instructor adjustments.
 
-### Node.js is auto-installed
-
-The three desktop apps (Map Markers, Config Builder, Analysis Viewer)
-are Tauri + Vue apps. **You don't need to install Node.js yourself** — on first
-launch each app reuses a system Node ≥ 20 if present, otherwise downloads a
-small portable Node into `~/.cache/gift-meae/node/` and installs the frontend
-packages once. The first launch can take a minute (download + build); later
-launches start in seconds. The apps share a single hoisted `node_modules`
-and one Rust build cache (`.build/`) so they don't each consume gigabytes.
-
-### What gets committed to git
-
-Only source is tracked. The generated artifacts — `node_modules/`, `dist/`,
-`src-tauri/target/`, `.build/`, and the portable-Node cache — are git-ignored and
-rebuilt on first launch. Data and weights are not shared either: `input/` ships
-empty and `output/`, `models/`, `work_dirs/`, and `tests/` are ignored. A fresh
-clone therefore stays lightweight; the desktop apps regenerate what they need.
+The three desktop apps are Tauri + Vue windows with a Python sidecar. **Node.js installs
+itself:** each app uses a system Node 20+ if there is one, otherwise it downloads a
+portable Node into `~/.cache/gift-meae/node/`. The first launch takes a minute; later
+launches start in seconds.
 
 ## 1. Map Markers
 
-Desktop app (Tauri + Vue 3 + FastAPI sidecar) that places the room's floor
-markers on the map from tape measurements. The marked map it saves is the map to
-pick points on in the Config Builder, where clicks snap to the markers.
+Places the room's floor markers on the map from tape measurements. The marked map it
+saves is the map to pick points on in the Config Builder, where clicks snap to the
+markers.
 
 ```bash
 conda activate gift-meae
 python -m src.utils.map_markers
-# optional: start with the save folder filled in
-python -m src.utils.map_markers --project-dir input
+python -m src.utils.map_markers --project-dir input   # start with the save folder filled in
 ```
 
 ### Workflow
 
-1) **Setup** — **New marker set** with the clean map (the floor plan without markers), or **Open saved** to change one. Choose the unit you measured in (ft-in, m, cm or mm): new lengths start in it.
+1) **Setup**: **New marker set** with the clean map (the floor plan without markers), or **Open saved** to change one. Choose the unit you measured in (ft-in, m, cm or mm): new lengths start in it.
 
-2) **Walls** — click one end of a wall, then the other; clicks snap to the map's corners and lines. Type the real length of the walls you know: they set the map scale. With two or more lengths, each wall shows how far its map length is from the typed one (a big difference means a typo or the wrong wall). Trace every wall a marker was measured from, with or without a length. Tick **The map is stretched** if the plan is scaled differently across and down (needs lengths of walls in both directions).
+2) **Walls**: click one end of a wall, then the other; clicks snap to the map's corners and lines. Type the real length of the walls you know: they set the map scale. With two or more lengths, each wall shows how far its map length is from the typed one (a big difference means a typo or the wrong wall). Trace every wall a marker was measured from, with or without a length. Tick **The map is stretched** if the plan is scaled differently across and down (needs lengths of walls in both directions).
 
-3) **Markers** — click the map near a marker. The two nearest walls become **A** and **B**: type the marker's distance to each. Dashed lines show each measurement, and the marker lands where they meet. To measure from something else, click the letter, then the wall, corner or earlier marker on the map. Add a third measurement (**C**) to check the others. Enter adds the marker; click a marker to change it.
+3) **Markers**: click the map near a marker. The two nearest walls become **A** and **B**: type the marker's distance to each. Dashed lines show each measurement, and the marker lands where they meet. To measure from something else, click the letter, then the wall, corner or earlier marker on the map. Add a third measurement (**C**) to check the others. Enter adds the marker; click a marker to change it.
 
-4) **Save** — choose the folder and a name, then **Save**. Existing files are replaced only after you confirm.
+4) **Save**: choose the folder and a name, then **Save**. Existing files are replaced only after you confirm.
 
 ### How to measure
 
@@ -255,49 +207,51 @@ Saved in the chosen folder, named after the set:
 
 Projects from the former Scaled Point Viewer (`*_scaler_project.json`) open too: each point's two walls become its two measurements. Choose the map yourself (those projects did not record it).
 
-## 2. Config Builder tool
+## 2. Config Builder
 
-Cross-platform desktop app (Tauri + Vue 3 + FastAPI sidecar) that maps a room and writes its config file. It replaces the former Mapper app. Seven steps, with help on each: Setup → Room → Map → Scoring → Speech → Processing → Save.
-
-### What it’s for (in plain English)
-
-The engine places the people it sees in the **camera video** onto a **top-down map** of the room. The Config Builder teaches it how: matching points between the camera view and the map, the door regions where entries are detected, and the room's walls. It saves these as the room's files, and puts them together with the scoring settings into one config file. Everything else (models, tracker, thresholds) uses the engine's built-in defaults, so configs stay short and the same across rooms.
-
-### Run
+The engine places the people it sees in the **camera video** onto a **top-down map** of
+the room. The Config Builder teaches it how: matching points between the camera view and
+the map, the door regions where entries are detected, and the room's outline. It saves
+these as the room's files and writes the room's config (scoring, speech and processing
+settings). Seven steps, with help on each.
 
 ```bash
 conda activate gift-meae
 python -m src.utils.config_builder
-# optional: start with the save folder filled in
-python -m src.utils.config_builder --project-dir input
+python -m src.utils.config_builder --project-dir input   # start with the save folder filled in
 ```
 
-A native window opens. **Node.js is auto-installed** on first launch (see [Node.js is auto-installed](#nodejs-is-auto-installed)); later launches start in seconds.
+### Workflow
 
-### Basic workflow
+1) **Setup**: **New config**, or **Open existing** to change one. Choose the save folder (usually your input folder, next to the vmeta files) and a file name such as `Iguana.json`.
 
-1) **Setup** — **New config**, or **Open existing** to change one. Choose the save folder (usually your Input Folder, next to the vmeta files) and a file name such as `Iguana.json`.
-
-2) **Room** — two ways in:
+2) **Room**: two ways in:
    - **Use a saved room**: choose its room folder; the maps, camera view and all points fill in. If the folder holds several rooms, pick one by name.
    - **Map a new room**: choose the **clean map** (no markers; the engine draws on it), the **map to pick points on** (the same map with markers, e.g. the `<name>_markers.png` from Map Markers; must be the same size), and the **camera view** (a video and frame, or a frame image).
 
    Every room has a **name** and a **room folder** (default: the config's save folder). The preview draws the outline (green), entry zones (blue) and camera points on the map.
 
-3) **Map** — three tabs:
+3) **Map**: three tabs:
    - **Camera points**: click a spot on the camera view, then the same spot on the map. 4 or more well-spread pairs on the floor. On a `*_markers.png` map, map clicks snap to the nearest marker (blue ring).
    - **Entry zones**: click around each door region, then **Confirm zone**.
    - **Room outline**: click the room's corners in order, then confirm.
 
    Points loaded from a saved room or an older config show here and can be dragged, deleted or redone. Each canvas pans (drag) and zooms (Ctrl + scroll).
 
-4) **Scoring** — team size, the two hesitation gaps (1 s; 2 s between the 2nd and 3rd entrant), and the sector-of-fire width (20°).
+4) **Scoring**: team size, the two hesitation gaps (1 s; 2 s between the 2nd and 3rd entrant), and the sector-of-fire width (20°).
 
-5) **Speech** — find the drill end from speech, the **drill-end calls** (one per line: add one for each way your teams say it, e.g. "room clear", "all clear"), where speech recognition runs, and noise cleanup.
+5) **Speech**: find the drill end from speech, the **drill-end calls** (one per line: add one for each way your teams say it, e.g. "room clear", "all clear"), where speech recognition runs, and noise cleanup.
 
-6) **Processing** — where the video models run (`cpu` / `cuda` / `mps`), whether speech is transcribed alongside the video, and the **Live streams** limits (used only when the vmeta points at a stream URL; the defaults suit GIFT sessions).
+6) **Processing**: where the video models run (`cpu` / `cuda` / `mps`), whether speech is transcribed alongside the video, and the **Live streams** limits (used only when the vmeta points at a stream URL; the defaults suit GIFT sessions).
 
-7) **Save** — lists anything that needs fixing, every value (changed ones are marked), each room file (**new**, **replaced** or **up to date**) and the exact JSON. **Save** writes the room files that changed, then the config. Existing files are replaced only after you confirm.
+7) **Save**: lists anything that needs fixing, every value (changed ones are marked), each room file (**new**, **replaced** or **up to date**) and the exact JSON. **Save** writes the room files that changed, then the config. Existing files are replaced only after you confirm.
+
+Saving needs a room name and folder, the clean map, 4+ camera point pairs, 1+ entry zone,
+a room outline of 3+ points, and the save folder and file name.
+
+The config stores room files inside its own folder as relative paths, so the whole input
+folder can be moved or copied; files elsewhere are stored as absolute paths. A
+`_comments` entry explains each key in plain English.
 
 ### The room folder
 
@@ -313,182 +267,33 @@ A room's files sit in its room folder, named after the room. Several rooms can s
 
 Older folders with only the three `.txt` files (e.g. `project_mapping.txt`, from the former Mapper app) still open; choose the clean map yourself.
 
-### Required inputs (cannot save without these)
-
-- Room name and room folder
-- Clean map (and, if used, a map to pick points on of the same size)
-- Camera points (4+ pairs)
-- Entry zones (1+)
-- Room outline (3+ points)
-- Save folder and file name
-
-### What the config contains
-
-- The room files — `MapPath`, `point_mapping_path`, `entry_polys_path` — and the outline as `Boundary` points. Files inside the config's folder are stored **relative** to it (so the folder can move as a whole); files elsewhere are stored as absolute paths.
-- Every setting from steps 4–6, written out even when it is at its default.
-- `_comments` — a plain-English note for each key.
-
-See [Config file](#config-file-spaceenvironment-metadata) for every key.
-
 ### Opening an older config
 
 Keys the engine no longer uses (e.g. `POD`, `pod_time_limits`, `coverage_time_threshold`) and keys equal to the built-in default (e.g. `det_model`, `keypoint_indices`) are left out. `drill_window_required_words` becomes `drill_end_calls`. Other keys the engine still reads are kept as they are. Setup and Save list what was left out and what was kept.
 
 The room comes from the config's files: its map, points and stored outline. The room name and folder start as those of its mapping file (e.g. `project` for `project_mapping.txt`); give the room a proper name and Save writes it as a room folder. Re-saving gives the engine the same settings as the original.
 
-### Tips
+## 3. Running the engine
 
-- Keep the coordinates consistent: the outline and entry zones are in map-image pixels, and the camera points map video pixels to that same map image.
-- Keep the config next to its `Misc-Data/` folder so the room paths stay relative and the whole Input Folder can be moved or copied.
+### Inputs
 
-
-## 3. Analysis Viewer
-
-Cross-platform desktop viewer for `{basename}_Analysis.json` (Tauri shell + Vue 3 frontend + FastAPI Python sidecar). Replaces the legacy PyQt5 viewer.
-
-A **Compare** toggle in the central pane swaps the video stage for a side-by-side comparison view: pick any other run from the same outputs folder (expert runs are flagged automatically), pick a metric, and see your score vs the reference, the saved per-metric visualizations, and a plain-English summary. Grading is relative to the chosen reference run — not an absolute threshold — because what counts as "good" varies room-to-room.
-
-The viewer is also where **instructor adjustments** happen: deleting wrong flags into a restorable bin (scores re-derive live), setting/adjusting the POD establishment frame, and adjusting the drill end — see [Instructor adjustments in the Analysis Viewer](#instructor-adjustments-in-the-analysis-viewer).
-
-> **Node.js is auto-installed** on first launch — see [Node.js is auto-installed](#nodejs-is-auto-installed). No manual Node setup is needed.
-
-### Run
-
-```bash
-conda activate gift-meae
-
-# Open the viewer (use the in-app Open... button to pick a run folder)
-python -m src.utils.analysis_viewer
-
-# Or auto-load a run folder on startup
-python -m src.utils.analysis_viewer output/trainee_Test_Video_20260521_165915/
-```
-
-Each run folder is one of the per-run directories the engine writes under `output/` (it contains a `RunInfo.json` manifest plus the Analysis.json, caches, and rendered videos). The Compare-mode dropdown lists every sibling run folder in the same outputs root.
-
-A native window opens. Node.js is auto-installed on first launch and frontend packages install once into the shared workspace `node_modules`; later launches start in seconds. The Rust shell spawns the Python sidecar internally and tears it down on window close — no other terminals to manage.
-
-### Host it on the network (multiple viewers, one machine)
-
-Instead of the desktop window, you can host the viewer from the machine where the
-output folders live, and let people open sessions from their own laptops/tablets
-on the same network — each viewing a different session at the same time.
-
-```bash
-conda activate gift-meae
-python -m src.utils.analysis_viewer --serve --outputs-root /path/to/output   # restricted to that folder
-python -m src.utils.analysis_viewer --serve                                  # no restriction
-# options: --host (default 0.0.0.0) · --port (default 8000) · --rebuild
-```
-
-Access restriction is **opt-in**: only `--outputs-root` confines the server to one folder.
-Without it, any run folder path on the host can be opened (the startup banner says
-`access: UNRESTRICTED`), and Compare defaults to the opened run's parent folder.
-
-This builds the frontend once and runs a web server (no desktop window). It prints
-the URLs to share. To open a specific session, append its **host-machine folder
-path** to the URL.
-
-#### Reading the URL
+A typical input folder:
 
 ```
-http://<host-ip>:8000/analysis/?run=/path/to/output/run1
-└─┬─┘  └──┬───┘ └─┬┘ └───┬────┘└─┬─┘└────────┬─────────┘
-scheme   host    port   view    query   run folder path (on host)
+input/
+  session1.vmeta.xml       # one per video or camera
+  Iguana.json              # the room config (Config Builder)
+  videos/...               # the videos the vmetas point to
+  Misc-Data/Iguana/        # the room folder (Config Builder)
 ```
 
-| Part | Meaning |
-|---|---|
-| `http://` | plain HTTP (no certificate) — intended for a trusted LAN |
-| `<host-ip>` | the **serving machine's** IP on the network (the `--serve` command prints it, e.g. `192.168.1.42`). From the host itself you can also use `127.0.0.1`. |
-| `:8000` | the `--port` the server is listening on |
-| `view` | which view to open: nothing (just `/`) or `/analysis/` → **Analysis**; `/compare/` → **Compare** (lands with the reference dropdown ready). A deep-linked view wins over the last-used mode. |
-| `?run=…` | which session to open. The value is the **absolute path to the run folder on the host**, exactly as it exists on the serving machine's disk — *not* a path on the viewer's own device. |
+Paths in a vmeta are relative to the vmeta's folder; paths in a config are relative to
+the config's folder. Paths are case-sensitive on most systems. Example vmetas are not
+included in the repository.
 
-So the same link works from any device on the network; the path is always resolved
-on the host. You can also point `?run=` at the `..._Analysis.json` file inside a run
-folder — either form works. Omitting `?run=` opens the app empty (use **Open…** to
-type a path). Each browser/tab is independent, so multiple people can view different
-sessions at once.
+#### The vmeta file
 
-#### What people can and can't reach
-
-When given, `--outputs-root` decides which **sessions** can be opened — not every file they reference:
-
-- A `?run=` path is accepted **only if it resolves inside `--outputs-root`** (by real
-  path, so symlinks can't escape); anything else — `?run=/etc/passwd`, another user's
-  home folder — is refused with `403 Forbidden`. **Compare** likewise only lists and
-  reads sibling runs **under the root**.
-- The files a loaded session **points to** — its videos and images, including the
-  **original source video** in your input folder — are then served from *wherever they
-  live on the host*, even outside the root. Only files an opened session actually
-  references are served, so the server still can't be coaxed into reading an unrelated
-  arbitrary path.
-- There is **no login or password** — anyone who can reach `http://<host-ip>:8000` can
-  view every session under the root (and the files those sessions reference). Host it
-  only on a trusted network, and point `--outputs-root` at just the folder you mean to
-  share (e.g. one project's `output/`, not your whole home directory).
-- **Without `--outputs-root`** none of the folder checks apply: anyone who can reach
-  the server can open any run folder (or `_Analysis.json`) the hosting user can read,
-  and the files it references. Use that only on a network you fully trust.
-
-#### Finding the host IP and connecting
-
-`<host-ip>` is the address of the **machine running `--serve`** — printed on startup,
-or found with: macOS `ipconfig getifaddr en0` · Linux `hostname -I` · Windows
-`ipconfig`. Other devices must use this LAN IP; `127.0.0.1`/`localhost` only works on
-the host itself.
-
-Devices must be on the **same Wi-Fi/subnet** with the host **firewall** allowing the
-port. If a device still can't connect, it's usually **client isolation** (common on
-guest/enterprise Wi-Fi — blocks device-to-device traffic; use a private network or
-hotspot). Test from another device with `http://<host-ip>:8000/api/health` → `{"ok": true, ...}`.
-
-
-## Usage
-
-
-The GIFT Integration Engine can query a directory and process a video based on a provided environment file.
-
-### Input/output folder structure
-
-When running the engine, organize your data on disk using an **Input Folder** and an **Output Folder**.
-
-#### Input Folder
-
-The Input Folder must contain:
-
-- **Configuration file** (the "config file")
-  - Controls runtime behavior of the pipeline (you will provide this alongside the `.vmeta.xml`).
-
-- **Vmeta file** (`.vmeta.xml`)
-  - Describes the session and references the associated videos.
-
-- **`videos/` folder**
-  - Contains the input video files.
-  - **Important:** the filenames/titles in `videos/` must match what is referenced inside the `.vmeta.xml`.
-  - If you rename videos, you must update the corresponding references in the `.vmeta.xml`.
-
-- **`Misc-Data/` folder**
-  - One room folder per room (e.g. `Misc-Data/Iguana/`), written by the Config Builder: the clean map, the camera-to-map points, the entry zones and the room outline (see [The room folder](#the-room-folder)).
-
-#### Output Folder
-
-The Output Folder is where generated outputs are written (videos, logs, metrics, and any other artifacts produced by the pipeline).
-
-Every artifact is named from the vmeta **title** — `{title}_Analysis.json`, `{title}_Tracking_Overlays.mp4`, `{title}_Metrics.csv`, … — never from the video's file name or URL. The title is made filesystem-safe first (path separators and characters Windows forbids become `_`, whitespace becomes `_`; e.g. `Iguana Run 3: A/B` → `Iguana_Run_3_A_B`). If two vmetas in one request share a title and output folder, the second gets `_2`, and so on. Without a title the video's file stem is used (for a stream, the vmeta file name minus GIFT's `stream-` prefix).
-
-Re-running a session into the same folder replaces that run's files first, so nothing from the previous run is left mixed in. Instructor adjustments (`{title}_AnalysisOverrides.json`) are kept.
-
-### `.vmeta.xml` format
-
-The engine is driven by a **Vmeta** file (`.vmeta.xml`). This XML contains metadata about a single session/video and points the engine to:
-
-- the video file to process
-- basic identifiers such as title, start time, and offset
-- the configuration file used for spatial/environment metadata
-
-Below is a minimal example:
+A `.vmeta.xml` describes one video (IEEE LOM XML):
 
 ```xml
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -497,58 +302,29 @@ Below is a minimal example:
         <location>videos/Scenario 1/SQ19-2.mp4</location>
     </technical>
     <general>
-        <identifier>
-            <catalog>start_time</catalog>
-            <entry>1631202028000</entry>
-        </identifier>
-        <identifier>
-            <catalog>offset</catalog>
-            <entry>0</entry>
-        </identifier>
-        <identifier>
-            <catalog>title</catalog>
-            <entry>Test_Video</entry>
-        </identifier>
-        <identifier>
-            <catalog>space_metadata_file</catalog>
-            <entry>config.json</entry>
-        </identifier>
+        <identifier><catalog>start_time</catalog><entry>1631202028000</entry></identifier>
+        <identifier><catalog>offset</catalog><entry>0</entry></identifier>
+        <identifier><catalog>title</catalog><entry>Test_Video</entry></identifier>
+        <identifier><catalog>space_metadata_file</catalog><entry>Iguana.json</entry></identifier>
+        <identifier><catalog>role</catalog><entry>trainee</entry></identifier>
     </general>
 </lom>
 ```
 
-> Note: Paths are case-sensitive on most systems. Make sure the folder name in the XML (e.g., `videos/`) matches your on-disk folder name exactly.
+| Field | Meaning |
+|---|---|
+| `location` | The video file, or a live stream URL (`udp://...`, `rtsp://...`; see [STREAMING.md](STREAMING.md)). Required. |
+| `start_time` | Session start, epoch milliseconds. Required. Returned with every score. |
+| `space_metadata_file` | The room config. Required. |
+| `title` | Names the run and every output file. Default: the video's file name (for a stream, the vmeta's file name without GIFT's `stream-` prefix). |
+| `role` | `trainee` (default) or `expert`. Expert runs are marked as references in Compare. |
+| `offset` | GIFT's playback offset; the engine does not use it. |
 
-#### Fields
+#### The config file
 
-- `<technical><location>...` 
-  - Relative (or absolute) path to the input video, **or a live stream URL** — e.g. GIFT's `udp://127.0.0.1:1234?pkt_size=1316`, a GoPro feed on another address/port, `rtsp://…`, `srt://…`. Any `scheme:` location other than `file:` is detected as a stream (Windows drive paths like `C:\…` are not), used as-is (never joined onto the course folder), and received live — see [STREAMING.md](STREAMING.md).
-  - For a file: this must match the on-disk video filename. If you move/rename a video, update this path.
-
-- `<general><identifier><catalog>start_time</catalog><entry>...` 
-  - Session start time as a Unix epoch timestamp in **milliseconds**.
-
-- `<general><identifier><catalog>offset</catalog><entry>...` 
-  - Time offset (in milliseconds) applied relative to `start_time` (often `0`).
-
-- `<general><identifier><catalog>title</catalog><entry>...` 
-  - A human-readable session title. It labels the run and is the file-name prefix of every artifact (see [Output Folder](#output-folder)).
-
-- `<general><identifier><catalog>space_metadata_file</catalog><entry>...` 
-  - Name/path of the config file that provides spatial/environment metadata used by the pipeline.
-  - Typically this points to a JSON file located in the Input Folder.
-
-
-#### Notes
-
-- The root element is `<lom>` with an IEEE LOM XML namespace; keep this structure as shown.
-- The engine expects the `identifier/catalog` values above (especially `start_time`, `offset`, `title`, and `space_metadata_file`).
-
-### Config file (space/environment metadata)
-
-The config file referenced by the vmeta field `space_metadata_file` (for example `Iguana.json`) describes **one room**: its room files, the scoring settings, and a few processing choices. Make it with the [Config Builder](#2-config-builder-tool); you rarely need to edit it by hand.
-
-A complete config looks like this:
+The config the vmeta's `space_metadata_file` names describes **one room**: its room
+files, the scoring settings and a few processing choices. Make it with the
+[Config Builder](#2-config-builder); you rarely need to edit it by hand.
 
 ```json
 {
@@ -572,324 +348,234 @@ A complete config looks like this:
 }
 ```
 
-The room files are required; every other key is optional and falls back to the value shown. Settings not listed here (models, tracker, overlay details) have fixed defaults in the engine (see [Optional engine settings](#optional-engine-settings)).
-
-#### Path resolution
-
-- Room files (`MapPath`, `point_mapping_path`, `entry_polys_path`) are **relative to the config file's folder** (absolute paths work too).
-- Model weights (`det_weights`, `pose2d_weights`) are **relative to the repository root**.
-
-#### Field reference
-
-##### Room (the room folder)
-
-| Key | Meaning |
-|---|---|
-| `MapPath` | The clean room map (`*_map.png`). Everything below is in its pixel coordinates. |
-| `point_mapping_path` | Camera-to-map point pairs (`*_mapping.txt`). |
-| `entry_polys_path` | Entry zones around the doors (`*_entry_polygons.txt`). |
-| `Boundary` | The room outline as `[x, y]` map points (from `*_room_boundary.txt`, written inline). |
-
-##### Scoring
+The room files are required; every other key is optional and falls back to the value
+shown. Room files are relative to the config's folder; model weights are relative to the
+repository root.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `team_size` | 4 | Number of team members scored (the first N to enter). |
-| `HESITATION_THRESHOLD` | 1.0 | Gap (s) allowed between consecutive entrants before it counts as hesitation. |
-| `HESITATION_THRESHOLD_SECOND` | 2.0 | Gap (s) allowed between the 2nd and 3rd entrant (doctrine allows more time there). |
-| `pod_sector_angle_degrees` | 20 | Width of each member's sector of fire for the two POD metrics (see [POD establishment & orientation metrics](#pod-establishment--orientation-metrics)). |
-
-The wall metric, entrance vectors and the POD moment have no settings: they adapt to each person and room.
-
-##### Speech and drill end
-
-| Key | Default | Meaning |
-|---|---|---|
-| `enable_transcription` | true | Transcribe the audio to find the drill-end call (the drill end). |
-| `drill_end_calls` | `["room clear"]` | The calls that end the drill, e.g. `["room clear", "all clear"]`. A call counts when all its words are heard in one sentence, in any order; any listed call counts and the earliest one heard ends the drill. |
+| `MapPath` | | The clean room map (`*_map.png`). Every point below is in its pixels. |
+| `point_mapping_path` | | Camera-to-map point pairs (`*_mapping.txt`). |
+| `entry_polys_path` | | Entry zones around the doors (`*_entry_polygons.txt`). |
+| `Boundary` | | The room outline as `[x, y]` map points. |
+| `team_size` | 4 | Team members scored: the N people tracked longest after coming through a door. |
+| `HESITATION_THRESHOLD` | 1.0 | Gap (s) allowed between consecutive entrants. |
+| `HESITATION_THRESHOLD_SECOND` | 2.0 | Gap (s) allowed between the 2nd and 3rd entrant. |
+| `pod_sector_angle_degrees` | 20 | Width of each member's sector of fire ([POD metrics](#pod-establishment-and-orientation)). |
+| `enable_transcription` | true | Transcribe the audio to find the drill end. |
+| `drill_end_calls` | `["room clear"]` | The calls that end the drill. A call counts when all its words are heard in one sentence, in any order; the earliest call heard ends the drill. |
 | `transcription_device` | `cpu` | Device for speech recognition: `cpu`, `cuda` or `mps`. |
-| `enable_denoise` | false | Clean noisy audio before transcription. |
+| `enable_denoise` | false | Clean noisy audio before speech recognition. |
+| `device` | `cpu` | Device for detection and pose: `cpu`, `cuda` or `mps`. |
+| `streaming_transcription` | true | Transcribe while the video is processed. `false` transcribes first, for machines with little memory ([details](TRANSCRIPTION.md#machines-with-little-memory)). |
 
-More speech keys are in [TRANSCRIPTION.md](TRANSCRIPTION.md#config-keys).
+More keys, all optional:
 
-##### Processing
+- **Live streams** (`stream_max_wait_sec`, `stream_preroll_sec`, ...): [STREAMING.md](STREAMING.md#settings).
+- **Speech** (chunk sizes, grace tail, ...): [TRANSCRIPTION.md](TRANSCRIPTION.md#settings).
+- **Pose backends** (`pose_backend`, `pose_model_size`, ...): [MODELS.md](MODELS.md).
+- **Engine settings**, best left out:
 
-| Key | Default | Meaning |
-|---|---|---|
-| `device` | `cpu` | Device for detection and pose: `cpu`, `cuda` or `mps`. ONNX/TensorRT files next to the weights are used automatically (see [accelerated runtime artifacts](#optional--accelerated-runtime-artifacts)). |
-| `streaming_transcription` | true | Transcribe while the video is processed. `false` transcribes the whole recording first and frees the speech model before the video loop, for testing recorded videos on machines with little memory (see [Constrained machines](#constrained-machines-laptops-and-the-streaming-asr)). Ignored for live streams. |
+  | Key | Default | Meaning |
+  |---|---|---|
+  | `det_model`, `det_weights` | `rtmdet-m-person-640`, `models/detect-best-mAP.pth` | Person detector. |
+  | `pose2d_config`, `pose2d_weights` | `rtmpose-x-halpe26-384x288`, `models/pose.pth` | Pose model. |
+  | `box_conf_threshold`, `pose_conf_threshold` | 0.3, 0.3 | Minimum detection and keypoint confidence. |
+  | `keypoint_indices` | `[15, 16]` | Keypoints (ankles) placed on the map. |
+  | `boundary_pad_pct` | 0.05 | Margin around the room outline when checking positions. |
+  | `visual_angle_degrees` | 20 | Width of the gaze cone in the gaze videos. |
+  | `preserve_audio` | true | Keep the audio in the camera-view videos. |
+  | `enabled_visualizations` | all four | Which overlay videos to make. |
 
-##### Live streams
+Keys of removed metrics in older configs (`POD`, `pod_groups`, `pod_time_limits`,
+`coverage_time_threshold`, `enemy_ids`, `frame_rate`, ...) are ignored; the Config
+Builder removes them on save. The older `drill_window_required_words` (`"room,clear"`)
+reads as one drill-end call.
 
-`stream_max_wait_sec`, `stream_preroll_sec`, `stream_connect_timeout_sec`, `stream_idle_timeout_sec`, `stream_max_after_drill_end_sec`, `stream_max_after_entry_sec`, `stream_max_duration_sec`, `stream_keep_capture`: waiting for the instructor's start press and the limits that end a session nobody stops. Only used when the vmeta points at a stream. See [Live streams & instructor start/stop](#config-keys).
-
-##### Optional engine settings
-
-Leave these out unless you have a reason; the engine uses the defaults below.
-
-| Key | Default | Meaning |
-|---|---|---|
-| `det_model`, `det_weights` | `rtmdet-m-person-640`, `models/detect-best-mAP.pth` | Person detector. |
-| `pose2d_config`, `pose2d_weights` | `rtmpose-x-halpe26-384x288`, `models/pose.pth` | Pose model. Other backends and sizes (`pose_backend`, `pose_model_size`, ...) are in [MODELS.md](MODELS.md). |
-| `box_conf_threshold`, `pose_conf_threshold` | 0.3, 0.3 | Minimum detection and keypoint confidence. |
-| `keypoint_indices` | `[15, 16]` | Keypoints (ankles) the tracker places on the map. |
-| `boundary_pad_pct` | 0.05 | Margin around the room outline when checking positions. |
-| `visual_angle_degrees` | 20 | Width of the gaze cone drawn in the gaze videos. |
-| `preserve_audio` | true | Keep the audio in the camera-view videos. |
-
-Older configs may still contain keys for metrics that were removed (`POD`, `pod_groups`, `pod_working_radius`, `pod_capture_threshold_sec`, `pod_time_limits`, `coverage_time_threshold`, `min_threat_interaction_time_sec`, `entry_time_threshold_sec`, `enemy_ids`, `frame_rate`). They are ignored; opening and saving the config in the Config Builder removes them. The older `drill_window_required_words` (`"room,clear"`) is read as one drill-end call, and the Config Builder saves it as `drill_end_calls`.
-
-### Running the engine (backend)
-
-Start the backend engine (XMLRPC server):
+### With GIFT: `run_engine.py`
 
 ```bash
-python run_engine.py [options]
-```
-
-Once started, the engine listens for **XMLRPC** traffic on the specified port to begin processing.
-
-- GIFT starts a session with `mt_initialize`. For live streams the instructors' tablet buttons then reach the engine as `instructor_start` / `instructor_stop` calls while the session runs (each call is answered on its own thread). See [Live streams & instructor start/stop](#live-streams--instructor-startstop), and [GIFT_API.md](GIFT_API.md) for every call, its parameters and replies.
-- One session at a time: a second `mt_initialize` while one is running returns `"busy"`.
-
-#### Arguments
-
-- `-p`, `--port` (int, default: `8000`)
-  - Port to run the XMLRPC server on.
-
-- `-f`, `--force_transcode` (flag)
-  - Force re-encoding of videos before processing. Can help resolve issues with video format incompatibilities or corruption.
-
-- `-v`, `--verbose` (flag)
-  - Enable detailed logging (DEBUG). Without this flag, logging is limited to errors.
-
-#### Examples
-
-```bash
-# Run on the default port (8000)
-python run_engine.py
-
-# Run on a custom port with verbose logs
+python run_engine.py                  # XML-RPC server on localhost:8000
 python run_engine.py --port 9000 --verbose
-
-# Force transcode before processing
-python run_engine.py --force_transcode
 ```
 
-### Running the local engine (without GIFT)
-
-To run the engine locally for testing:
-
-```bash
-python run_engine_local.py <path/to/session.vmeta.xml> [options]
-```
-
-#### Required argument
-
-- `vmeta` (positional)
-  - Path to the `.vmeta.xml` file describing the session video.
-
-#### Options
-
-- `-f`, `--force_transcode` (flag)
-  - Force re-encoding of videos before processing. Can help resolve issues with video format incompatibilities or corruption.
-
-- `-v`, `--verbose` (flag)
-  - Enable detailed logging (DEBUG). Without this flag, logging is limited to errors.
-
-- `-o`, `--output_path` (str, default: `output/`)
-  - This run's output folder — all artifacts (incl. `RunInfo.json`) are written flat into it. Give each run its own folder (e.g. `output/run1/`) so they sit as siblings under one parent for Compare.
-
-- `--control-port` (int, live streams only)
-  - Wait for instructor start/stop presses sent to this port (with `tools/stream_sim/instructor.py`) instead of starting at once. Without it, a live stream is analyzed as soon as it arrives.
-
-#### Notes
-
-- For legal reasons, example `.vmeta.xml` files are not included in the repository.
-- The terminal shows one progress line (frames, video time, speed; for a stream, how far
-  processing is behind live) and short milestones above it: first entry, drill end,
-  drill window, then the final scores.
-- Outputs (videos/logs/metrics) are written to `--output_path` (default: `output/`).
-- For a live stream, point the vmeta location at the stream URL; see
-  [STREAMING.md](STREAMING.md) for how to try it with a recorded video.
-
-#### Constrained machines (laptops) and the streaming ASR
-
-On memory-constrained machines (e.g. a MacBook Air), the streaming drill-end
-transcription runs at the moment of peak load — pose models on GPU, the ~2.4 GB
-Parakeet model, and the optional denoiser all live at once — and the per-chunk
-ffmpeg audio extraction can fail under that pressure. Symptom: the transcript
-stops after the first ~8 s chunk, the drill end is never matched, and
-window-dependent scores (e.g. `STAY_ALONG_WALL`) shift because the window fell
-back to the video end. Note the vision metrics themselves are deterministic
-across machines — only this audio path is load-sensitive.
-
-The engine defends against it: the reader probes the true audio duration up
-front (so a mid-stream failure is never mistaken for end-of-audio), retries a
-failed extraction once, logs an ERROR (visible without `--verbose`), and
-records the truncation in `{base}_DrillWindow.json`'s `decision_reason`
-(e.g. `...; audio_read_failed_at_25.1s_of_45.0s_audio`). If a run still ends
-with a truncated transcript: check that reason field, re-run with nothing else
-open (one video at a time), or set the drill end manually in the Analysis
-Viewer — all window-dependent metrics recompute from caches.
-
-For static-video testing on such machines, set `"streaming_transcription":
-false` in the room config: the whole audio pipeline (one ffmpeg extraction,
-optional denoise, one transcription pass) then runs BEFORE the vision loop and
-the ASR model is released first, so nothing audio-related competes at peak
-load. Streaming (`true`, the default) remains the live-stream-shaped path and
-the main objective — see [TRANSCRIPTION.md](TRANSCRIPTION.md).
-
-#### Examples
-
-```bash
-# Basic run
-python run_engine_local.py input/test.vmeta.xml
-
-# Verbose logs
-python run_engine_local.py input/test.vmeta.xml --verbose
-
-# Force transcode and write this run's outputs into its own folder
-python run_engine_local.py input/test.vmeta.xml --force_transcode --output_path ./output/run1/
-
-# Live stream, started and stopped by hand (see the next section)
-python run_engine_local.py input/stream-run1.vmeta.xml -o output/run1_live --control-port 8765
-```
-
-### Live streams & instructor start/stop
-
-A vmeta whose `location` is a stream URL (e.g. GIFT's `udp://127.0.0.1:1234?pkt_size=1316`) is analyzed **live**, and the instructors start and stop the analysis from their tablets through GIFT.
-
-#### How a session runs (in plain English)
-
-1. **GIFT calls `mt_initialize`.** The engine loads its models and listens to every stream of the session, but analyzes nothing yet. It can wait like this for hours at almost no cost.
-2. **An instructor presses start.** The analysis begins, including the last 10 s before the press, so an entry right at the press is not missed. Every camera of the session starts together.
-3. **More instructors can join.** Anyone may press start to observe the same drill; it stays one session.
-4. **Every instructor who pressed start presses stop.** The analysis ends at the last of these stops, using the video that had arrived when that press reached the engine. A stop from someone who never pressed start, or a repeated press, is recorded but changes nothing.
-5. **The results are computed** and `mt_initialize` returns `"ready"`.
-
-#### Where the drill ends
-
-- **"Room clear" heard:** the first call is the drill end. The metrics are computed there, exactly as if processing had stopped at that frame.
-- **Processing goes on after the call** until the last stop. This lets the instructor move the drill end later (or earlier) in the Analysis Viewer, and later "room clear" calls are offered as alternative ends.
-- **No call heard:** the drill ends at the **reference instructor's** stop press and is marked *uncertain*. By default the reference is the instructor who pressed start first, and the Analysis Viewer can choose another.
-
-#### If nobody presses a button
-
-| Situation | What happens |
+| Option | Meaning |
 |---|---|
-| Nobody presses start within `stream_max_wait_sec` (4 h) | session cancelled, no results (`"cancelled"`) |
-| Nobody presses stop, "room clear" was heard | ends `stream_max_after_drill_end_sec` (120 s) after the call |
-| Nobody presses stop, no "room clear" | ends `stream_max_after_entry_sec` (600 s) after the first entry |
-| The stream stops arriving | ends after `stream_idle_timeout_sec` (15 s) of silence |
-| Very long session | ends after `stream_max_duration_sec` (1 h) of stream |
-| GIFT calls `end_session()` | before the start: cancelled; after it: ends now, with results |
+| `-p`, `--port` | Port (default 8000). |
+| `-f`, `--force_transcode` | Re-encode videos before processing; helps with odd formats or corrupt files. |
+| `-v`, `--verbose` | Debug logging. Without it only errors are logged. |
 
-#### Config keys
+GIFT calls `mt_initialize` with the session's vmetas and an output folder, then reads the
+scores with `get_assessment`. The calls are in [GIFT_API.md](GIFT_API.md).
 
-Put these as **top-level keys in the room config JSON** (the file the vmeta's `space_metadata_file` points to, e.g. `config.json`). All are optional; a missing key uses the default. The Config Builder has them under *Advanced → Live stream*.
-
-```json
-{
-  "stream_max_wait_sec": 14400,
-  "stream_preroll_sec": 10,
-  "stream_connect_timeout_sec": 120,
-  "stream_idle_timeout_sec": 15,
-  "stream_max_after_drill_end_sec": 120,
-  "stream_max_after_entry_sec": 600,
-  "stream_max_duration_sec": 3600
-}
-```
-
-| Key | Default | Meaning |
-|---|---|---|
-| `stream_max_wait_sec` | 14400 | How long to wait for the first start press before cancelling. |
-| `stream_preroll_sec` | 10 | Seconds of video kept from before the first start press. |
-| `stream_connect_timeout_sec` | 120 | After the start press, how long to wait for the stream's video to arrive. |
-| `stream_idle_timeout_sec` | 15 | No data for this long means the stream has ended. |
-| `stream_max_after_drill_end_sec` | 120 | With no stop press: how long to keep processing after "room clear". |
-| `stream_max_after_entry_sec` | 600 | With no stop press and no "room clear": how long after the first entry. |
-| `stream_max_duration_sec` | 3600 | Upper limit on the analyzed stream time. |
-
-Network and repair knobs (`stream_frame_rate`, `calibration_frame_size`, `stream_input_options`, `stream_keep_capture`, …) are listed in [STREAMING.md](STREAMING.md#config-keys-room-json-all-optional).
-
-#### Try it without GIFT
-
-Copy a session vmeta (e.g. `input/run1.vmeta.xml` to `input/stream-run1.vmeta.xml`) and set its `<location>` to `udp://127.0.0.1:1234?pkt_size=1316`. Then:
+### On its own: `run_engine_local.py`
 
 ```bash
-# terminal 1: the engine, armed and waiting for presses on port 8765
-python run_engine_local.py input/stream-run1.vmeta.xml -o output/run1_live --control-port 8765
-
-# terminal 2: send a recorded video as a live stream (the way GIFT does)
-ffmpeg -re -i input/Videos/Iguana/3-TrimmedV2.mp4 -map 0:v:0 -map 0:a:0 \
-  -c:v libx264 -preset veryfast -crf 20 -c:a aac -b:a 128k \
-  -f mpegts "udp://127.0.0.1:1234?pkt_size=1316"
-
-# terminal 3: the instructor buttons
-python tools/stream_sim/instructor.py start alice --port 8765
-python tools/stream_sim/instructor.py status --port 8765
-python tools/stream_sim/instructor.py stop alice --port 8765
+python run_engine_local.py input/session1.vmeta.xml -o output/run1
 ```
 
-Or script all of it in one command (presses in seconds after the video starts):
+| Option | Meaning |
+|---|---|
+| `vmeta` | The `.vmeta.xml` to process. |
+| `-o`, `--output_path` | The run's folder (default `output/`). Give each run its own folder, side by side, so Compare finds them. |
+| `-f`, `--force_transcode` | Re-encode the video before processing. |
+| `-v`, `--verbose` | Debug logging. |
+| `--control-port` | Live streams: wait for instructor presses on this port instead of starting at once ([STREAMING.md](STREAMING.md)). |
 
-```bash
-python tools/stream_sim/run_scenario.py --name two_instructors --out output/stream_sim \
-  --source input/Videos/Iguana/3-TrimmedV2.mp4 --vmeta input/run1.vmeta.xml \
-  --press "12:start:alice,14:start:bob,36:stop:alice,41:stop:bob"
-```
+The terminal shows one progress line and the milestones: first entry, drill end, drill
+window, then the scores.
 
-#### What you get
+### Live streams
 
-Everything a recorded video produces, plus:
+A vmeta whose `location` is a stream URL (GIFT's `udp://127.0.0.1:1234?pkt_size=1316`, a
+GoPro feed, ...) is analyzed live. The engine waits, armed, until an instructor presses
+**start**, includes the 10 s before the press, and analyzes until every instructor who
+pressed start has pressed **stop**. Scoring is the same as for a recorded video.
+[STREAMING.md](STREAMING.md) has the rules, limits, settings and how to try it with a
+recorded video.
 
-- `{title}.mp4`: the analyzed stream as a normal video; the artifact videos run to the last analyzed frame.
-- `session_control` in `{title}_Analysis.json`: every press, the frame it marks, its effect, and why the session ended.
-- `{title}_StreamReport.json` / `{title}_StreamCapture.ts`: what arrived and how it was repaired, and the raw received stream.
-- `{title}_TrackerOutput_AfterDrillEnd.json` / `{title}_PositionCache_AfterDrillEnd.txt`: the frames after the drill end, used only when the end is moved later in the viewer.
+### Output files
 
-See [STREAMING.md](STREAMING.md) for how streams are received and repaired, and [GIFT_API.md](GIFT_API.md) for the exact calls GIFT makes.
-
-## POD establishment & orientation metrics
-
-When the team enters the room and takes up its first collective hold, that moment is treated as the **point-of-dominance (POD) establishment**. The engine detects it automatically, estimates each member's **muzzle direction** from the pose skeleton, and scores two metrics at that single frame:
-
-- **`POD_SECTOR_COVERAGE`** — the union of every member's sector-of-fire triangle (apex at the member, opening along the muzzle bearing, apex angle `pod_sector_angle_degrees`), intersected with the room polygon, divided by the room area. *"How much of the room does the team cover?"*
-- **`POD_MUTUAL_FACING`** — `1 − violators / team_size`, where a violator is a member whose sector of fire contains at least one teammate. *"Is anyone covering their own team?"* Each violating pair raises a "teammate in sector of fire" flag.
-
-Both report `-1` (and the run is marked **uncertain**) when no collective pause is found or fewer than two members have reliable orientations at the detected frame — the instructor can then set the frame manually in the Analysis Viewer.
-
-### How it works (in plain English)
-
-- **Pause detection** is parameter-free: per-member map speed is measured as net displacement over 0.5 s (so shuffling in place doesn't count as movement), the team-max speed distribution is split with Otsu's method, and the first sustained everyone-slow interval after the last member enters is the POD. A speed-contrast gate refuses to "find" a pause in runs where the team never actually stops.
-- **Body facing** comes from paired same-height keypoints (shoulders, hips, heel→toe) projected through the floor homography and differenced — the pairing cancels the height parallax, which makes the body bearing fully camera-angle invariant. Left/right keypoint labels resolve which way is forward.
-- **Muzzle direction** fuses four arm cues (wrist↔wrist grip axis signed by chest distance, both forearms, chest→hands). This cue set was chosen empirically over a "fully camera-invariant" wrist-only variant: A/B on two opposite-corner camera mounts showed the fusion is more accurate and far more stable frame-to-frame. A fused estimate pointing behind the shooter is discarded for the body facing.
-- **Supported camera envelope**: elevated room-corner/wall mounts (≈3 m and up — the standard GIFT room setup), validated on two near-opposite-corner POVs. Body facing is POV-invariant regardless of mount; `test_orientation_invariance.py` (768 synthetic camera/map/facing combinations) locks these guarantees.
-
-### Run artifacts
+Every file goes straight into the run's output folder, named from the vmeta **title**.
+The title is made filesystem-safe (`Iguana Run 3: A/B` -> `Iguana_Run_3_A_B`); a second
+vmeta with the same title in the same folder gets `_2`. Running again into the same
+folder replaces that title's files, except the instructor adjustments.
 
 | File | What it is |
-| --- | --- |
-| `{base}_PodOrientation.json` | POD frame, member bearings, both scores, flagged pairs, sector geometry (`schema_version` stamped) |
-| `{base}_OrientationCache.txt` | Per-frame smoothed body/muzzle bearings per track (lets the viewer recompute POD at any frame with no video/pose model) |
-| `{base}_POD_Sectors.png` | Map render of the sectors, bearings, and both scores at the POD frame |
-| `{base}_POD_CameraFrame.png` | The camera frame at POD establishment (with tracking overlays) |
-| `{base}_Tracking_Map.mp4` | The map video additionally shows each member's live orientation arrow |
+|---|---|
+| `{title}_Analysis.json` | Everything the Analysis Viewer shows: scores with details, flags, timeline, people, drill window, file paths. |
+| `{title}_Metrics.csv` | The six scores (`metric_name,score`). |
+| `{title}_Tracking_Overlays.mp4` | The camera video with each person's track and skeleton. |
+| `{title}_Tracking_Map.mp4` | The tracks on the map, with each member's facing. |
+| `{title}_Gaze_Triangles.mp4` | The camera video with each person's gaze cone. |
+| `{title}_Gaze_MapCleared.mp4` | Gaze coverage on the map. |
+| `{title}_Transcription.json` | What was said, with word times. |
+| `{title}_DrillWindow.json` | The drill start and end, how they were found, and the other calls heard. |
+| `{title}_PodOrientation.json`, `_POD_Sectors.png`, `_POD_CameraFrame.png` | The [POD](#pod-establishment-and-orientation) moment: data, map snapshot, camera frame. |
+| `{title}_AnalysisOverrides.json` | Instructor adjustments from the Analysis Viewer. The engine's files are never changed. |
+| `RunInfo.json`, `EmptyMap.png` | The run's manifest (title, role) and the clean map, for the Analysis Viewer. |
+| `{title}_TrackerOutput.json`, `_PositionCache.txt`, `_GazeCache.txt`, `_OrientationCache.txt`, `_RunMetadata.json` | Caches: the Analysis Viewer recomputes scores from them without the video. |
 
-### Replay from caches (no video / pose model)
+Live streams add a few files ([STREAMING.md](STREAMING.md#output-files)).
+`enable_denoise` adds `{title}_denoised.wav`; the `pose3d` backend adds
+`{title}_Pose3D_Skeletons.mp4`.
+
+## 4. Analysis Viewer
+
+Shows a run's videos, map, timeline, flags and scores, compares it with another run, and
+records instructor adjustments.
 
 ```bash
-# Recompute POD + artifacts for an existing run folder (e.g. after changing the sector angle)
-python -m src.orientation output/output1 --sector-angle 25
+conda activate gift-meae
+python -m src.utils.analysis_viewer                  # then Open... a run folder
+python -m src.utils.analysis_viewer output/run1      # open a run folder at start
 ```
 
-### Instructor adjustments in the Analysis Viewer
+**Compare** swaps the video for a side-by-side view: pick another run from the same
+output folder (expert runs are marked) and a metric, and see both scores, the saved
+visualizations and a plain-English summary. Grading is relative to the chosen
+reference, because what counts as good varies from room to room.
 
-All adjustments live in the flag list (each info flag row carries its action) and are stored in a sidecar `{base}_AnalysisOverrides.json` next to the engine's Analysis.json — the engine output itself is never modified, and every adjustment recomputes the affected scores live from the run caches:
+### Instructor adjustments
 
-- **POD establishment** — *Adjust* (or *Set…* on uncertain runs) enters a drag/tap marker mode on the timeline against the original video; confirming recomputes sectors and both POD scores at the chosen frame.
-- **Drill end** — *Adjust* moves the drill-end mark, earlier or later (processing continues past the detected end); every window-dependent metric (entry metrics, wall, POD) recomputes, with validation (end must be after start) and an explicit warning when the new end invalidates the established POD. While adjusting, the mark snaps to instructor stop presses and other "room clear" calls.
-- **Other "room clear" calls** — each later call heard appears as an info flag (and a hollow diamond on the timeline) with *Use as end*.
-- **Instructors (live streams)** — the *Instructors* list shows each instructor's start/stop presses (click to seek; repeated or uncounted presses are dashed) with a checkbox to show/hide their markers on the timeline's *Instructors* lane. *End here* sets the drill end to that instructor's stop. The *reference* choice says whose stop ends a drill in which no "room clear" was heard; changing it moves such an end to that instructor's stop (*Reset* returns to the instructor who pressed start first).
-- **Flag deletion** — any violation flag can be deleted into a restorable bin; the owning metric's score is re-derived with that violation ignored (each metric has its own ignore semantics), and restoring reverts it.
+Adjustments are saved to `{title}_AnalysisOverrides.json`, and every score they affect
+is recomputed from the caches at once:
+
+- **Flags**: delete a wrong flag into a bin; its metric is re-scored without it.
+  Restoring it reverts the score.
+- **Drill end**: *Adjust* moves the end earlier or later (processing went on past it).
+  Every metric that depends on the drill window is recomputed. While adjusting, the mark
+  snaps to instructor stop presses and other "room clear" calls.
+- **Other "room clear" calls**: each later call appears as a flag (and a hollow diamond
+  on the timeline) with *Use as end*.
+- **POD**: *Adjust* (or *Set...* when none was found) picks the POD frame on the
+  timeline; the sectors and both POD scores are recomputed.
+- **Instructors** (live streams): the *Instructors* list shows each instructor's
+  presses; click one to seek. *End here* sets the drill end to that instructor's stop.
+  The *reference* instructor decides where a drill with no "room clear" ends.
+
+### Host it on the network
+
+Instead of the desktop window, serve the viewer from the machine with the output
+folders, so people open sessions from their own laptops or tablets:
+
+```bash
+python -m src.utils.analysis_viewer --serve --outputs-root /path/to/output
+# options: --host (default 0.0.0.0), --port (default 8000), --rebuild
+```
+
+It prints the address to share. Open a session by adding its folder path on the host:
+
+```
+http://<host-ip>:8000/analysis/?run=/path/to/output/run1     # the session
+http://<host-ip>:8000/compare/?run=/path/to/output/run1      # straight to Compare
+```
+
+- `?run=` is the run folder (or its `_Analysis.json`) **on the host**, as an absolute
+  path. Without it the app opens empty. Each browser tab is independent, so several
+  people can view different sessions at once.
+- `--outputs-root` limits which sessions can be opened (others get `403 Forbidden`);
+  the videos and images a session references are still served. **Without it, any run
+  folder the host user can read can be opened.**
+- There is no login: anyone who can reach the address can view the sessions. Use a
+  trusted network.
+- The engine (`run_engine.py`) also defaults to port 8000: on the same machine, give one
+  of them another port.
+- Check from another device: `http://<host-ip>:8000/api/health` returns
+  `{"ok": true, ...}`. If it can't connect, check that both are on the same network,
+  the host's firewall allows the port, and the Wi-Fi doesn't isolate clients (common on
+  guest networks).
+
+## Metrics
+
+Each run is scored from 0 to 1 (higher is better) on the team's `team_size` entrants,
+over the drill window: from the first entry to the drill end. `-1` means a metric could
+not be scored.
+
+| Metric | Scores | Not scorable |
+|---|---|---|
+| `ENTRANCE_VECTORS` | Share of consecutive entrants (through the same door) who go the opposite way from the one before, judged from their first 2 s inside. | `-1`: fewer than 2 entrants |
+| `ENTRANCE_HESITATION` | The gap between consecutive entrants: 1 within `HESITATION_THRESHOLD` (`_SECOND` between the 2nd and 3rd), falling off beyond it; averaged. | `-1`: fewer than 2 entrants |
+| `TOTAL_TIME_OF_ENTRY` | Time from the first to the last entrant: 1 within the sum of the allowed gaps, falling off beyond it. | `0`: fewer than 2 entrants |
+| `STAY_ALONG_WALL` | Share of the time each entrant stays within one upper-arm length (shoulder to elbow) of a wall, from the video start to the drill end; averaged. | `0`: no entrant could be scored |
+| `POD_SECTOR_COVERAGE` | Share of the room the team's sectors of fire cover at the POD. | `-1`: see below |
+| `POD_MUTUAL_FACING` | Share of the team with no teammate in its sector of fire at the POD. | `-1`: see below |
+
+### POD establishment and orientation
+
+The **point of dominance (POD)** is the team's first collective hold after everyone has
+entered. The engine finds it, estimates each member's muzzle direction from the pose,
+and scores two metrics at that frame:
+
+- **`POD_SECTOR_COVERAGE`**: the union of the members' sectors of fire (a triangle from
+  each member along the muzzle direction, `pod_sector_angle_degrees` wide), clipped to
+  the room, divided by the room's area. *How much of the room does the team cover?*
+- **`POD_MUTUAL_FACING`**: `1 - violators / team_size`, where a violator has a teammate
+  in its sector of fire. Each such pair raises a "teammate in sector of fire" flag.
+  *Is anyone covering their own team?*
+
+Both are `-1`, and the run is marked uncertain, when no collective pause is found or
+fewer than two members have a reliable facing at that frame. The instructor can then
+set the POD in the Analysis Viewer.
+
+How it works:
+
+- **The pause** needs no settings: each member's speed is the net movement over 0.5 s
+  (shuffling in place is not movement), the team's speeds are split into moving and
+  still (Otsu's method), and the POD is the first sustained everyone-still stretch
+  after the last member enters. A team that never really stops gets no POD.
+- **Body facing** comes from left/right keypoint pairs at the same height (shoulders,
+  hips, heel to toe) projected onto the floor, which cancels the camera angle.
+- **Muzzle direction** combines four arm cues (the grip axis between the wrists, both
+  forearms, chest to hands). It proved more accurate and steadier than wrists alone on
+  two opposite corner cameras.
+- **Cameras**: elevated corner or wall mounts (about 3 m and up, the standard GIFT
+  room), validated on two near-opposite corners. `test_orientation_invariance.py`
+  checks 768 synthetic camera, map and facing combinations.
+
+Recompute the POD for a finished run, e.g. with another sector width (no video or pose
+model needed):
+
+```bash
+python -m src.orientation output/run1 --sector-angle 25
+```

@@ -1,117 +1,124 @@
-# Speech Transcription & Drill-End Detection
+# Speech and the drill end
 
-The pipeline detects the **drill end** from the audio ("first room is clear")
-and computes every metric over `[drill_start, drill_end]`. Drill *start* comes
-from the tracker (first entry crossing); drill *end* comes from speech
-transcription. Processing and the artifact videos go on past the drill end (a
-recorded video to its end, a live stream until the last instructor stop), so
-the instructor can move the end either way in the Analysis Viewer.
+The metrics are computed over the **drill window**. Its start comes from the tracker (the
+first entry through a door); its end comes from speech: the team's "room clear" call.
+Processing and the overlay videos go on past the drill end (a recorded video to its end,
+a live stream until the last instructor stop), so the instructor can move the end either
+way in the Analysis Viewer.
 
-## ASR engine — NeMo Parakeet-TDT
+- [The drill-end rule](#the-drill-end-rule)
+- [Speech recognition](#speech-recognition)
+- [Machines with little memory](#machines-with-little-memory)
+- [Noise cleanup](#noise-cleanup)
+- [Settings](#settings)
+- [Files](#files)
 
-Speech-to-text is **NVIDIA NeMo Parakeet** (`nvidia/parakeet-tdt-0.6b-v2`, an
-`EncDecRNNTBPEModel`). It is fast, accurate on English command speech, emits
-word- and segment-level timestamps directly (no separate alignment model), and
-— being RNN-T — does not hallucinate text on silence, so **no external VAD is
-required**. The checkpoint (~2.4 GB) downloads to the HuggingFace cache on
-first run.
+## The drill-end rule
 
-`nemo_toolkit[asr]` keeps `torch>=2.6` (the repo's conda-forge torch 2.8 is
-fine) and `numpy>=2`; it pins `transformers~=4.57`. The env caps
-`setuptools<81` so `pkg_resources` (used by `libs/Track`) stays available.
-
-## Streaming, forward-only, to the end of processing
-
-Transcription is **stream-compatible**: it never seeks to end-of-file and never
-loads the whole clip. The speech models (Parakeet, and the denoiser if enabled)
-load before the frame loop starts (for a live stream, while it waits for the
-start press), so loading never stalls the drill. As soon as the tracker confirms
-the first entry, a background worker (`src/utils/drill_stream.py`) reads the
-audio in forward chunks from an `AudioChunkSource` (`src/utils/audio_stream.py`),
-grows a buffer, and re-transcribes it each step.
-
-- The moment the call is confirmed, the drill end is reported to the frame loop.
-- The worker keeps transcribing to the end of the audio, so the transcript covers
-  everything processed and later calls are available as alternative ends.
-- A pass never re-transcribes more than `asr_stream_max_buffer_sec` (60 s) of
-  audio. Finished segments that end at least one chunk before the buffer end are
-  kept as final and their audio is dropped. Long sessions therefore cost the same
-  per pass as short ones.
-
-**Drill-end rule** (`DrillEndDetector` in `src/utils/drill_window.py`):
-- The call is the **first** transcript segment in which every word of one of the
-  `drill_end_calls` (default `["room clear"]`) is spoken after the drill start, in
-  any order ("first room is clear" counts; "room's" counts as "room").
+- The call is the **first** transcript segment, after the drill start, in which every
+  word of one of the `drill_end_calls` (default `["room clear"]`) is spoken, in any
+  order. "First room is clear" counts; "room's" counts as "room".
 - Teams word the call differently, so the config can list several calls
-  (`["room clear", "all clear"]`). Any of them counts and the earliest one heard
-  ends the drill. The call that was heard is stored as `end_anchor.call`.
-- Two consecutive passes must hear the call at the same time (±0.5 s), so a one-off
-  mis-hearing of "clear" cannot end the drill early.
-- The drill ends at the **word that completes the call**, plus the grace tail. Word
-  timestamps are used because they stay put, while segment boundaries follow the ASR's
-  punctuation, which can merge the call with seconds of later speech.
-- The drill end therefore sits 0.5 s after "clear", which can be mid-sentence.
-- Segments without word timing fall back to the segment end.
-- The same rule serves the offline `compute_drill_window` and the prepass
-  (`streaming_transcription: false`).
-- Every later call is stored in `DrillWindow.candidates` with the drill end it
-  would give (`end_frame`). The Analysis Viewer offers them as alternative ends.
+  (`["room clear", "all clear"]`). Any of them counts and the earliest one heard ends
+  the drill.
+- Two consecutive passes must hear the call at the same time (within 0.5 s), so a
+  one-off mis-hearing cannot end the drill early.
+- The drill ends at the **word that completes the call**, plus a 0.5 s grace tail.
+  Word times are used because they stay put, while segment boundaries follow the
+  recognizer's punctuation. The end can therefore fall mid-sentence. Segments without
+  word times fall back to the segment end.
+- Every later call is kept with the drill end it would give; the Analysis Viewer offers
+  them as alternative ends.
 
-**No call heard:** if the audio ends (or a live conversation is cut) before a
-confirmed "room clear", the detector reports `end_uncertain`. A recorded video
-then ends at its last frame. A live stream ends at the reference instructor's
-stop press (the instructor who pressed start first; changeable in the viewer).
-Neither case crashes.
+**No call heard.** If the audio ends (or a live stream is cut) before a confirmed call,
+the end is marked uncertain. A recorded video then ends at its last frame; a live stream
+ends at the reference instructor's stop press (the instructor who pressed start first,
+changeable in the viewer).
 
-**Live stream input** (the vmeta location is a `udp://…` / `rtsp://…` URL; see
-[STREAMING.md](STREAMING.md)): the audio comes from the stream instead of an
-ffmpeg file reader. It is split from the same MPEG-TS as the video and placed on
-the video clock (t = 0 is frame 1; gaps become silence). Reads wait until the
-audio has arrived and report the end once the stream has ended; everything after
-that is unchanged. `streaming_transcription: false` is ignored for streams,
-because the whole audio isn't available up front.
+## Speech recognition
 
-## Optional denoise
+Speech-to-text is **NVIDIA NeMo Parakeet** (`nvidia/parakeet-tdt-0.6b-v2`). It is fast,
+accurate on English command speech, and gives word and segment times directly. Being
+RNN-T, it does not invent text during silence, so no voice-activity detector is needed.
+The checkpoint (~2.4 GB) downloads to the Hugging Face cache on the first run (needs the
+token from the [README](README.md#installation)).
 
-`enable_denoise` runs Facebook Denoiser (`dns48`) before ASR via
-`DemucsStreamer` (`DenoiseSession` in `src/utils/denoise.py`) — a purpose-built
-real-time streamer that carries internal state across chunks, so streamed
-denoising is smooth (no chunk-boundary artifacts). Only the transcription
-consumes denoised audio; saved videos keep the original track. Off by default.
+It runs **forward only**, so it works on live streams: it never seeks to the end of the
+file or loads the whole clip.
 
-Install note: the `denoiser` package is a **post-step**, not in
-`environment.yml` — `pip install --no-deps denoiser==0.1.5`. Its metadata
-over-pins `hydra-core<1.1` (used only by its training CLI), which conflicts
-with NeMo's hydra 1.3.x; the inference path used here (`pretrained` +
-`DemucsStreamer`) needs only torch and runs fine alongside NeMo (verified).
-If the package is absent, `DenoiseSession` logs a warning and passes raw
-audio through — the pipeline never breaks.
+- The speech models load before the video loop starts (for a live stream, while it waits
+  for the start press), so loading never stalls the drill.
+- From the first entry, a background worker reads the audio in forward chunks, grows a
+  buffer, and re-transcribes it each step. Once the call is confirmed, the drill end is
+  reported to the video loop.
+- The worker keeps transcribing to the end of the audio, so later calls are available
+  as alternative ends.
+- A pass never re-transcribes more than `asr_stream_max_buffer_sec` (60 s) of audio:
+  finished segments are kept and their audio dropped, so long sessions cost the same per
+  pass as short ones.
 
-## Config keys
+For a live stream, the audio comes from the same MPEG-TS as the video and is placed on
+the video's clock (t = 0 is frame 1; lost audio becomes silence). See
+[STREAMING.md](STREAMING.md).
+
+## Machines with little memory
+
+On a laptop such as a MacBook Air, streaming transcription runs at the moment of peak
+load: the pose models, the 2.4 GB speech model and the optional denoiser are all in
+memory at once, and the audio extraction can fail. The sign: the transcript stops after
+the first ~8 s, the drill end is not found, and scores that depend on the window (e.g.
+`STAY_ALONG_WALL`) change because the window falls back to the video's end. The video
+metrics themselves are the same on every machine; only this audio path depends on load.
+
+The engine retries a failed extraction once, logs an error (shown without `--verbose`),
+and records it in `{title}_DrillWindow.json`'s `decision_reason` (e.g.
+`audio_read_failed_at_25.1s_of_45.0s_audio`). When that happens, re-run with nothing else
+open, or set the drill end in the Analysis Viewer.
+
+For recorded videos on such machines, set `"streaming_transcription": false`. The whole
+audio is then extracted, cleaned and transcribed **before** the video loop, and the
+speech model is freed first. The drill end follows the same rule. Live streams ignore
+this setting.
+
+## Noise cleanup
+
+`enable_denoise` runs Facebook's Denoiser (`dns48`) on the audio before speech
+recognition. It is a real-time streamer that keeps its state across chunks, so there are
+no seams between chunks. Only the transcription uses the cleaned audio; the videos keep
+the original sound. Off by default.
+
+It is an install post-step, not part of the environment:
+`pip install --no-deps denoiser==0.1.5` (`--no-deps` because its metadata pins an old
+`hydra-core` that conflicts with NeMo; the parts used here need only torch). Without the
+package, the engine logs a warning and transcribes the raw audio.
+
+## Settings
+
+Top-level keys of the room config; all optional.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `enable_transcription` | true | Run ASR + drill-end detection |
-| `streaming_transcription` | true | `true` = stream ASR in parallel with the frame loop (the live-stream path). `false` = static-video prepass: extract + denoise + transcribe the whole audio BEFORE the vision loop and release the ASR model first — for testing on memory-constrained machines; the drill end is then decided from the stored transcript (same first-call rule) at first entry. Ignored for live streams |
-| `drill_window_enabled` | true | Auto-detect the drill start/end and compute the metrics over it |
-| `asr_backend` | `parakeet` | ASR engine |
-| `transcription_device` | `cpu` | NeMo device: `cpu`, `cuda`, or `mps` (`mps` verified ~15× faster per pass on Apple Silicon; default stays `cpu`) |
-| `transcription_preroll_sec` | 5.0 | Audio context before the drill start |
-| `asr_stream_chunk_sec` | 8.0 | Forward chunk size per pass |
-| `asr_stream_confirm_sec` | 3.0 | Shorter chunk to confirm a tentative end |
-| `asr_stream_max_buffer_sec` | 60.0 | Most audio re-transcribed per pass (older finished speech is kept as final) |
-| `drill_end_calls` | `["room clear"]` | The calls that end the drill; any listed call counts, the earliest heard wins. Older configs' `drill_window_required_words` (`"room,clear"`) still reads as one call |
-| `drill_window_min_align_score` | 0.4 | Lenient word-confidence gate |
-| `drill_window_grace_tail_sec` | 0.5 | Padding after the word that completes the call |
-| `enable_denoise` | false | FB Denoiser pre-pass |
+| `enable_transcription` | true | Run speech recognition and drill-end detection. |
+| `drill_window_enabled` | true | Find the drill start and end and compute the metrics over them. |
+| `drill_end_calls` | `["room clear"]` | The calls that end the drill; the earliest heard wins. Older configs' `drill_window_required_words` (`"room,clear"`) reads as one call. |
+| `streaming_transcription` | true | `false` transcribes the whole recording before the video loop ([above](#machines-with-little-memory)). Ignored for live streams. |
+| `transcription_device` | `cpu` | `cpu`, `cuda` or `mps` (`mps` is about 15x faster per pass on Apple Silicon). |
+| `asr_backend` | `parakeet` | The speech engine. |
+| `transcription_preroll_sec` | 5.0 | Audio kept from before the drill start. |
+| `asr_stream_chunk_sec` | 8.0 | Forward chunk per pass. |
+| `asr_stream_confirm_sec` | 3.0 | Shorter chunk used to confirm a call. |
+| `asr_stream_max_buffer_sec` | 60.0 | Most audio re-transcribed per pass. |
+| `drill_window_min_align_score` | 0.4 | Lenient word-confidence gate. |
+| `drill_window_grace_tail_sec` | 0.5 | Time kept after the word that completes the call. |
+| `enable_denoise` | false | Clean the audio first ([Noise cleanup](#noise-cleanup)). |
 
-## Artifacts
+## Files
 
-`{basename}_Transcription.json` — schema in `src/utils/transcription.py`:
-`{schema_version, source_video_basename, language, model, aligned,
-audio_window, denoise, segments:[{id, start, end, text, words:[{word, start,
-end, score}]}]}`. `{basename}_DrillWindow.json` — the resolved window, the
-matched segment, `end_anchor` (the word that ended the drill, with its
-times), `candidates` (every call heard, with the `end_frame` each would give),
-`end_source` (`speech`, `instructor_stop` or `last_frame`) and, for live
-streams, `reference_instructor`. `{basename}_denoised.wav` when denoise is on.
+- `{title}_Transcription.json`: the segments, each with its words and their times and
+  scores (`segments: [{id, start, end, text, words: [{word, start, end, score}]}]`),
+  plus the model, language and audio window.
+- `{title}_DrillWindow.json`: the drill start and end, the matched segment, the word
+  that ended the drill (`end_anchor`), every call heard with the end it would give
+  (`candidates`), where the end came from (`end_source`: `speech`, `instructor_stop` or
+  `last_frame`), `decision_reason` and, for live streams, the reference instructor.
+- `{title}_denoised.wav`, when noise cleanup is on.
