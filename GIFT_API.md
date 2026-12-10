@@ -58,6 +58,7 @@ It returns JSON text, one object per vmeta analyzed:
     {
         "metric_name": "ENTRANCE_VECTORS",
         "score": 1.0,
+        "assessment": "above",
         "timestamp": 1631202028000
     }
 ]
@@ -67,6 +68,7 @@ It returns JSON text, one object per vmeta analyzed:
 |---|---|
 | `metric_name` | the metric asked for |
 | `score` | 0 to 1, higher is better; `-1` when it could not be scored |
+| `assessment` | **Temporary.** The score as a word, because GIFT currently reads only this: `above` (score > 0.9), `at` (> 0.5), `below` (0 to 0.5), `unknown` (could not be scored; GIFT leaves the node unchanged). It will be removed once GIFT reads `score`. |
 | `timestamp` | the `start_time` of the vmeta the score came from (epoch ms) |
 
 - Call it after `mt_initialize` returned `"ready"`. Every call returns the same results.

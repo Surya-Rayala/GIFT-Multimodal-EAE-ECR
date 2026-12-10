@@ -1,5 +1,6 @@
 import json
 import logging
+import numbers  # TEMPORARY: only for GIFT's assessment word in __assess
 import os
 import sys
 import threading
@@ -2127,9 +2128,29 @@ class ProcessingEngine:
                 m.process(context)
             score = m.getFinalScore()
 
+            # TEMPORARY - remove once GIFT reads the numeric score.
+            # GIFT's VideoProcessingCondition.updateassessment() only reads the
+            # word above/at/below (mapped to an AssessmentLevelEnum) and
+            # ignores "score", so without this word no assessment node or
+            # timeline entry is ever updated. When GIFT accepts scores only,
+            # delete this block, the "assessment" key below and the `numbers`
+            # import at the top of the file.
+            # Negative scores are the engine's "could not compute" sentinel
+            # (e.g. POD metrics = -1), so they are reported as "unknown" and
+            # GIFT leaves the node alone.
+            assessment = "unknown"
+            if isinstance(score, numbers.Real) and not isinstance(score, bool) and score >= 0:
+                if score > 0.9:
+                    assessment = "above"
+                elif score > 0.5:
+                    assessment = "at"
+                else:
+                    assessment = "below"
+
             metric_entry = {
                 "metric_name": m.metricName,
                 "score": score,
+                "assessment": assessment,  # TEMPORARY, see comment above
                 "timestamp": config["start_time"],
             }
             metric_scores.append(metric_entry)
